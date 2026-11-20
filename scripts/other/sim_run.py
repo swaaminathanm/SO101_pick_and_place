@@ -1,52 +1,67 @@
 """
-Main execution script for SO-101 Pick and Place environment.
-Integrates SO101WorldInterface, LegoBrickPickPlaceEnv (with Camera Rig),
-and SO101PickPlaceController for cuMotion RMPflow pick-and-place execution.
+Main execution script for SO-101 Pick and Place environment in Isaac Sim.
+Uses standard Gymnasium interface (SO101LegoPickPlaceGymEnv) and
+cuMotion RMPflow pick-and-place controller (SO101PickPlaceController).
 """
 
 import os
 import sys
+import argparse
 import numpy as np
 
-# Parse command line flags before SimulationApp startup
-HEADLESS = "--headless" in sys.argv
-ENABLE_CAMERAS = "--no-cameras" not in sys.argv
+# Parse CLI arguments before SimulationApp startup
+parser = argparse.ArgumentParser(
+    description="Run SO-101 Lego Pick-and-Place simulation with Gymnasium environment"
+)
+parser.add_argument("--headless", action="store_true", default=False, help="Run headless or GUI")
+parser.add_argument("--no-cameras", action="store_true", default=False, help="Disable camera sensors")
+parser.add_argument("--episodes", type=int, default=0, help="Number of episodes to run (0 for continuous loop)")
+parser.add_argument("--max-steps", type=int, default=600, help="Max control steps per episode (default: 600)")
+parser.add_argument("--decimation", type=int, default=2, help="Physics decimation factor (default: 2, 60Hz physics / 2 = 30Hz control)")
+parser.add_argument("--randomize", dest="randomize", action="store_true", default=True, help="Enable domain randomization (default: True)")
+parser.add_argument("--no-randomize", dest="randomize", action="store_false", help="Disable domain randomization")
+parser.add_argument("--brick-rot", type=str, default="full", choices=["none", "yaw", "full"], help="Brick rotation mode (default: full)")
+parser.add_argument("--randomize-color", dest="randomize_color", action="store_true", default=True, help="Randomize brick color (default: True)")
+parser.add_argument("--no-randomize-color", dest="randomize_color", action="store_false", help="Fixed brick color")
+parser.add_argument("--randomize-bin", dest="randomize_bin", action="store_true", default=True, help="Randomize bin position (default: True)")
+parser.add_argument("--no-randomize-bin", dest="randomize_bin", action="store_false", help="Fixed bin position")
+parser.add_argument("--randomize-lighting", dest="randomize_lighting", action="store_true", default=True, help="Randomize lighting (default: True)")
+parser.add_argument("--no-randomize-lighting", dest="randomize_lighting", action="store_false", help="Fixed lighting")
+parser.add_argument("--randomize-brick-pos", dest="randomize_brick_pos", action="store_true", default=True, help="Randomize brick tabletop position (default: True)")
+parser.add_argument("--no-randomize-brick-pos", dest="randomize_brick_pos", action="store_false", help="Fixed brick tabletop position")
+parser.add_argument("--stratify-pos", dest="stratify_pos", action="store_true", default=True, help="Enable cell-based grid stratification for brick position (default: True)")
+parser.add_argument("--no-stratify-pos", dest="stratify_pos", action="store_false", help="Disable cell-based grid stratification")
+parser.add_argument("--grid-cells-x", type=int, default=3, help="Grid cells along X axis (default: 3)")
+parser.add_argument("--grid-cells-y", type=int, default=3, help="Grid cells along Y axis (default: 3)")
+parser.add_argument("--debug-draw", dest="debug_draw", action="store_true", default=True, help="Enable debug draw lines in viewport (default: True)")
+parser.add_argument("--no-debug-draw", dest="debug_draw", action="store_false", help="Disable debug draw lines in viewport")
+parser.add_argument("--preview", dest="save_preview", action="store_true", default=True, help="Save live camera preview images (default: True)")
+parser.add_argument("--no-preview", dest="save_preview", action="store_false", help="Disable saving live camera preview images")
+parser.add_argument("--preview-interval", type=int, default=30, help="Interval in control steps to save preview images (default: 30)")
+parser.add_argument("--seed", type=int, default=None, help="Optional random seed")
+
+if "-h" in sys.argv or "--help" in sys.argv:
+    parser.print_help()
+    sys.exit(0)
+
+args, _ = parser.parse_known_args()
 
 # Initialize Isaac Sim SimulationApp
 from isaacsim import SimulationApp
 
-simulation_app = SimulationApp({"headless": HEADLESS})
+simulation_app = SimulationApp({"headless": args.headless})
 
 # Add project root to sys.path
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(CURRENT_DIR)
+PROJECT_ROOT = os.path.abspath(os.path.join(CURRENT_DIR, "..", ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from PIL import Image
 import isaacsim.core.experimental.utils.app as app_utils
-from isaacsim.core.simulation_manager import SimulationManager
-from envs import LegoBrickPickPlaceEnv
-from envs.constants import (
-    ROBOT_PRIM_PATH,
-    RED_BRICK_PRIM_PATH,
-    BLUE_BRICK_PRIM_PATH,
-    BIN_PRIM_PATH,
-    WALLS_PRIM_PATH,
-    WALL_BACK_PRIM_PATH,
-    WALL_RIGHT_PRIM_PATH,
-    WALL_FRONT_PRIM_PATH,
-    WALL_CEILING_PRIM_PATH,
-    DEBUG_DRAW,
-)
-from motion import SO101WorldInterface, SO101PickPlaceController, PickPlacePhase
-from randomisation import (
-    LegoBrickRandomisation,
-    BinRandomisation,
-    TabletopLightingRandomisation,
-)
-
-SAVE_LIVE_PREVIEW: bool = True
+from envs import SO101LegoPickPlaceGymEnv
+from envs.constants import ROBOT_PRIM_PATH
+from motion import SO101PickPlaceController
 
 
 def save_preview(image_array: np.ndarray, file_path: str):
@@ -60,58 +75,48 @@ def save_preview(image_array: np.ndarray, file_path: str):
 
 
 def main():
-    print(f"\n[SO-101] Initializing simulation (Headless={HEADLESS}, Cameras={ENABLE_CAMERAS})...")
+    print(f"\n[SO-101] Initializing simulation via Gymnasium environment...")
+    print(f"  Headless:       {args.headless}")
+    print(f"  Cameras:        {not args.no_cameras}")
+    print(f"  Decimation:     {args.decimation} (Control Freq: {60 // args.decimation} Hz)")
+    print(f"  Max Steps:      {args.max_steps}")
+    print(f"  Randomize:      {args.randomize} (Rot: {args.brick_rot}, Pos: {args.randomize_brick_pos}, Bin: {args.randomize_bin}, Light: {args.randomize_lighting}, Color: {args.randomize_color})")
+    print(f"  Stratify Pos:   {args.stratify_pos} (Grid: {args.grid_cells_x}x{args.grid_cells_y} = {args.grid_cells_x * args.grid_cells_y} cells)")
+    print(f"  Debug Draw:     {args.debug_draw}")
 
-    # Setup GPU physics simulation
-    SimulationManager.setup_simulation(dt=1.0 / 60.0, device="cuda")
-
-    # Create the World Interface instance using shared prim path constants
-    world_interface = SO101WorldInterface(
-        robot_prim_path=ROBOT_PRIM_PATH,
-        exclude_prim_paths=[
-            ROBOT_PRIM_PATH,
-            RED_BRICK_PRIM_PATH,
-            BLUE_BRICK_PRIM_PATH,
-            WALLS_PRIM_PATH,
-            WALL_BACK_PRIM_PATH,
-            WALL_RIGHT_PRIM_PATH,
-            WALL_FRONT_PRIM_PATH,
-            WALL_CEILING_PRIM_PATH,
-        ],
-        search_box_min=[-10.0, -10.0, -10.0],
-        search_box_max=[10.0, 10.0, 10.0],
-        safety_margin=0.01,
-    )
-
-    # Domain Randomizers created from outside (pure math + direct prim updates)
-    brick_randomizer = LegoBrickRandomisation(
-        brick_prim_path=RED_BRICK_PRIM_PATH,
-    )
-    bin_randomizer = BinRandomisation(
-        bin_prim_path=BIN_PRIM_PATH,
-    )
-    lighting_randomizer = TabletopLightingRandomisation()
-
-    randomizers = [brick_randomizer, bin_randomizer, lighting_randomizer]
-
-    # Inject world_interface, simulation_app, and randomizers list into LegoBrickPickPlaceEnv
-    env = LegoBrickPickPlaceEnv(
+    # 1. Instantiate Gymnasium Environment
+    env = SO101LegoPickPlaceGymEnv(
         simulation_app=simulation_app,
-        world_interface=world_interface,
-        enable_cameras=ENABLE_CAMERAS,
-        randomizers=randomizers,
+        img_size=(224, 224),
+        decimation=args.decimation,
+        max_episode_steps=args.max_steps,
+        randomize=args.randomize,
+        brick_rot=args.brick_rot,
+        randomize_color=args.randomize_color,
+        randomize_bin=args.randomize_bin,
+        randomize_lighting=args.randomize_lighting,
+        randomize_brick_pos=args.randomize_brick_pos,
+        enable_cameras=not args.no_cameras,
+        debug_draw=args.debug_draw,
+        stratify_brick_pos=args.stratify_pos,
+        grid_cells_x=args.grid_cells_x,
+        grid_cells_y=args.grid_cells_y,
     )
-    env.setup_scene()
 
-    # Start simulation playback
-    app_utils.play()
-    simulation_app.update()
+    # 2. Setup Pick and Place Controller
+    controller = SO101PickPlaceController(
+        articulation=env.articulation,
+        world_interface=env.world_interface,
+        robot_prim_path=ROBOT_PRIM_PATH,
+        half_width=getattr(env.sim_env, "half_width", None),
+        gripper_max_effort=0.5,
+    )
+    controller.initialize()
+    controller._PHYSICS_DT = (1.0 / 60.0) * env.decimation
 
-    # Initializes joint handles, contact sensors, world interface, and cameras
-    env.initialize_after_play()
-
-    if any(getattr(r, "debug_draw", False) for r in randomizers):
-        for r in randomizers:
+    # Clear or draw debug visualizations if enabled on randomizers
+    if any(getattr(r, "debug_draw", False) for r in env.randomizers):
+        for r in env.randomizers:
             if getattr(r, "debug_draw", False):
                 r.draw_bounding_box()
     else:
@@ -121,69 +126,69 @@ def main():
         except Exception:
             pass
 
-    # Create and initialize the Pick and Place Controller
-    controller = SO101PickPlaceController(
-        articulation=env._articulation,
-        world_interface=world_interface,
-        robot_prim_path=ROBOT_PRIM_PATH,
-        half_width=getattr(env, "half_width", None),
-        gripper_max_effort=0.5,
-    )
-    controller.initialize()
-
-    # Initial workspace and domain reset
-    env.reset_domain()
-    controller.reset(episode_id=env.episode_id)
-    step = 0
     preview_dir = os.path.join(PROJECT_ROOT, "camera_previews")
+    episode_idx = 0
 
-    while simulation_app.is_running():
-        simulation_app.update()
+    try:
+        while simulation_app.is_running():
+            episode_idx += 1
+            if args.episodes > 0 and episode_idx > args.episodes:
+                print(f"\n[SO-101] Finished requested {args.episodes} episodes. Exiting...")
+                break
 
-        # Step physics only while actively playing
-        if app_utils.is_playing() and SimulationManager.is_simulating():
-            step += 1
+            print(f"\n>>> [SO-101] Starting Episode {episode_idx}...")
+            reset_options = {"episode_id": episode_idx}
+            reset_seed = (args.seed + episode_idx - 1) if args.seed is not None else None
+            obs, info = env.reset(seed=reset_seed, options=reset_options)
+            controller.reset(episode_id=episode_idx)
 
-            # Keep cuMotion synchronized with all obstacle transforms every physics frame
-            world_interface.sync()
+            active_cell = info.get("cell_idx", None)
+            from randomisation import LegoBrickRandomisation
+            brick_rand = next((r for r in env.randomizers if isinstance(r, LegoBrickRandomisation)), None)
+            if active_cell is not None and brick_rand:
+                label = brick_rand.get_cell_label(active_cell)
+                print(f"  [SO-101] Episode {episode_idx} | Active Stratified Cell: {label}")
 
-            # Read live pose of the target Lego Brick
-            brick_pos, brick_ori = env.lego_prims[0].get_world_poses()
-            b_pos = brick_pos.numpy()[0] if hasattr(brick_pos, "numpy") else np.asarray(brick_pos)[0]
-            b_ori = brick_ori.numpy()[0] if hasattr(brick_ori, "numpy") else np.asarray(brick_ori)[0]
+            step = 0
+            while simulation_app.is_running():
+                # Allow user to pause simulation in GUI while keeping interface responsive
+                if not app_utils.is_playing():
+                    simulation_app.update()
+                    continue
 
-            # Read live pose of the bin
-            bin_pos, bin_ori = env.bin_prim.get_world_poses()
-            b_bin = bin_pos.numpy()[0] if hasattr(bin_pos, "numpy") else np.asarray(bin_pos)[0]
-            b_bin_ori = bin_ori.numpy()[0] if hasattr(bin_ori, "numpy") else np.asarray(bin_ori)[0]
+                step += 1
 
-            # Step the controller and apply commanded targets
-            action = controller.step(b_pos, b_ori, b_bin)
-            env.apply_action(action)
+                # Read live object poses using Gym environment
+                b_pos, b_ori, b_bin, b_bin_ori = env.get_object_poses()
 
-            # Retrieve synchronized observations (joint states + camera images)
-            if ENABLE_CAMERAS and step % 60 == 0:
-                obs = env.get_observations()
-                if SAVE_LIVE_PREVIEW:
+                # Step controller to calculate target joint positions
+                action = controller.step(b_pos, b_ori, b_bin)
+
+                # Step environment with commanded action
+                obs, reward, terminated, truncated, step_info = env.step(action)
+
+                # Periodically save camera previews to disk
+                if not args.no_cameras and args.save_preview and (step % args.preview_interval == 0):
                     save_preview(obs.get("overhead_rgb"), os.path.join(preview_dir, "live_overhead.png"))
                     save_preview(obs.get("wrist_rgb"), os.path.join(preview_dir, "live_wrist.png"))
 
-            # Check if task succeeded (brick physically inside bin) and if arm finished cycle
-            is_success = env.is_brick_in_bin(brick_pos=b_pos, bin_pos=b_bin, bin_ori=b_bin_ori)
-            arm_cycle_complete = controller.is_phase_converged(controller.phase.RETRACT_HOME)
+                # Check task completion: brick physically inside bin AND arm retracted home
+                is_in_bin = env.is_brick_in_bin(brick_pos=b_pos, bin_pos=b_bin, bin_ori=b_bin_ori)
+                arm_home = controller.is_phase_converged(controller.phase.RETRACT_HOME)
 
-            # Periodically reset domain to verify adaptation across randomized brick poses
-            if (arm_cycle_complete and is_success) or step % 400 == 0:
-                if is_success:
-                    print(f"\n>>> [SO-101] Pick & Place task completed successfully (brick inside bin)! Resetting domain for next episode...\n")
-                else:
-                    print(f"\n>>> [SO-101] Episode finished without successful placement. Resetting domain for next episode...\n")
+                if is_in_bin and arm_home:
+                    print(f"\n>>> [SO-101] Pick & Place task completed successfully (brick inside bin at step {step})! Resetting domain for next episode...\n")
+                    break
 
-                env.reset_domain()
-                controller.reset(episode_id=env.episode_id)
-                step = 0
+                if truncated or step >= args.max_steps:
+                    print(f"\n>>> [SO-101] Episode {episode_idx} finished without successful placement ({step} steps). Resetting domain for next episode...\n")
+                    break
 
-    simulation_app.close()
+    except KeyboardInterrupt:
+        print("\n[SO-101] Interrupted by user.")
+    finally:
+        env.close()
+        simulation_app.close()
 
 
 if __name__ == "__main__":

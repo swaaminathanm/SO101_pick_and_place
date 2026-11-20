@@ -9,6 +9,7 @@ import gymnasium as gym
 from gymnasium import spaces
 from typing import Dict, Any, Tuple, Optional
 import cv2
+from envs.constants import DEBUG_DRAW
 
 # Ensure project root is in sys.path
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -44,6 +45,11 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         randomize_bin: bool = True,
         randomize_lighting: bool = True,
         randomize_brick_pos: bool = True,
+        enable_cameras: bool = True,
+        debug_draw: bool = DEBUG_DRAW,
+        stratify_brick_pos: bool = False,
+        grid_cells_x: int = 3,
+        grid_cells_y: int = 3,
     ):
         super().__init__()
         self.simulation_app = simulation_app
@@ -57,6 +63,11 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         self.randomize_bin = randomize_bin
         self.randomize_lighting = randomize_lighting
         self.randomize_brick_pos = randomize_brick_pos
+        self.enable_cameras = enable_cameras
+        self.debug_draw = debug_draw
+        self.stratify_brick_pos = stratify_brick_pos
+        self.grid_cells_x = grid_cells_x
+        self.grid_cells_y = grid_cells_y
 
         self._current_step = 0
         self._episode_count = 0
@@ -159,6 +170,10 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
                 z_rot_range=z_range,
                 randomize_color=self.randomize_color,
                 randomize_pos=self.randomize_brick_pos,
+                debug_draw=self.debug_draw,
+                stratify=self.stratify_brick_pos,
+                grid_cells_x=self.grid_cells_x,
+                grid_cells_y=self.grid_cells_y,
             )
             self.randomizers.append(brick_rand)
 
@@ -175,7 +190,7 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         self.sim_env = LegoBrickPickPlaceEnv(
             simulation_app=self.simulation_app,
             world_interface=self.world_interface,
-            enable_cameras=True,
+            enable_cameras=self.enable_cameras,
             randomizers=self.randomizers,
         )
         self.sim_env.setup_scene()
@@ -190,9 +205,20 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         """Returns the SO-101 Articulation prim wrapper."""
         return self.sim_env._articulation
 
-    def is_brick_in_bin(self, margin: float = 0.005) -> bool:
+    def is_brick_in_bin(
+        self,
+        margin: float = 0.005,
+        brick_pos: Optional[np.ndarray] = None,
+        bin_pos: Optional[np.ndarray] = None,
+        bin_ori: Optional[np.ndarray] = None,
+    ) -> bool:
         """Determines whether the target Lego brick is physically located inside the bin."""
-        return self.sim_env.is_brick_in_bin(margin=margin)
+        return self.sim_env.is_brick_in_bin(
+            margin=margin,
+            brick_pos=brick_pos,
+            bin_pos=bin_pos,
+            bin_ori=bin_ori,
+        )
 
     def _get_obs(self) -> Dict[str, np.ndarray]:
         """Fetches raw observations from sensors and formats them into observation_space."""
@@ -262,9 +288,10 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         self._episode_count += 1
 
         episode_id = options.get("episode_id", self._episode_count) if options else self._episode_count
+        cell_idx = options.get("cell_idx", None) if options else None
 
         # Domain randomization (brick position, bin position, light intensity, arm home pose)
-        self.sim_env.reset_domain(episode_id=episode_id)
+        self.sim_env.reset_domain(episode_id=episode_id, cell_idx=cell_idx)
 
         # Step physics a few frames to let objects settle on the tabletop
         for _ in range(10):
@@ -273,10 +300,16 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
                 self.world_interface.sync()
 
         obs = self._get_obs()
+
+        from randomisation import LegoBrickRandomisation
+        brick_rand = next((r for r in self.randomizers if isinstance(r, LegoBrickRandomisation)), None)
+        active_cell = getattr(brick_rand, "last_cell_idx", None) if brick_rand else None
+
         info = {
             "is_success": False,
             "episode": self._episode_count,
             "step": self._current_step,
+            "cell_idx": active_cell,
         }
         return obs, info
 

@@ -48,8 +48,8 @@ class LegoBrickRandomisation:
         self,
         brick_prim_path: str = RED_BRICK_PRIM_PATH,
         rigid_prim: Any = None,
-        pos_min: Tuple[float, float, float] = (0.22, -0.11, WORKSPACE_HEIGHT),
-        pos_max: Tuple[float, float, float] = (0.27, -0.02, WORKSPACE_HEIGHT),
+        pos_min: Tuple[float, float, float] = (0.19, -0.14, WORKSPACE_HEIGHT),
+        pos_max: Tuple[float, float, float] = (0.29, -0.00, WORKSPACE_HEIGHT),
         y_rot_choices: Optional[List[float]] = None,
         x_rot_choices: Optional[List[float]] = None,
         z_rot_range: Tuple[float, float] = DEFAULT_Z_ROT_RANGE,
@@ -63,7 +63,10 @@ class LegoBrickRandomisation:
         color_min: Tuple[float, float, float] = (0.0, 0.0, 0.0),
         color_max: Tuple[float, float, float] = (1.0, 1.0, 1.0),
         shader_prim_path: Optional[str] = None,
-        debug_draw: bool = DEBUG_DRAW
+        debug_draw: bool = DEBUG_DRAW,
+        stratify: bool = False,
+        grid_cells_x: int = 3,
+        grid_cells_y: int = 3,
     ):
         self.brick_prim_path = brick_prim_path
         self.rigid_prim = rigid_prim
@@ -90,6 +93,14 @@ class LegoBrickRandomisation:
         self.shader_prim_path = shader_prim_path
         self.debug_draw = debug_draw
 
+        # Cell-based grid stratification
+        self.stratify = stratify
+        self.grid_cells_x = max(1, int(grid_cells_x))
+        self.grid_cells_y = max(1, int(grid_cells_y))
+        self.total_cells = self.grid_cells_x * self.grid_cells_y
+        self._current_cell_idx = 0
+        self.last_cell_idx: Optional[int] = None
+
         # Centroid planar bounds match pos bounds directly:
         self._center_min = self.pos_min
         self._center_max = self.pos_max
@@ -103,7 +114,45 @@ class LegoBrickRandomisation:
         if stage and stage.GetPrimAtPath(self.brick_prim_path).IsValid():
             self._resolve_shader_path()
             if self.debug_draw:
-                self.draw_bounding_box()
+                self.draw_grid()
+
+    def get_cell_bounds(self, cell_idx: int) -> Tuple[float, float, float, float]:
+        """
+        Returns (cx_min, cx_max, cy_min, cy_max) for the given flat cell_idx in [0, total_cells - 1].
+        Row i = cell_idx // grid_cells_y (along X: 0=Near, 1=Mid, 2=Far)
+        Col j = cell_idx % grid_cells_y  (along Y: 0=Left, 1=Center, 2=Right)
+        """
+        nx = self.grid_cells_x
+        ny = self.grid_cells_y
+        idx = int(cell_idx) % (nx * ny)
+
+        i = idx // ny
+        j = idx % ny
+
+        dx = (self.pos_max[0] - self.pos_min[0]) / float(nx)
+        dy = (self.pos_max[1] - self.pos_min[1]) / float(ny)
+
+        cx_min = self.pos_min[0] + i * dx
+        cx_max = cx_min + dx
+        cy_min = self.pos_min[1] + j * dy
+        cy_max = cy_min + dy
+
+        return float(cx_min), float(cx_max), float(cy_min), float(cy_max)
+
+    def get_cell_label(self, cell_idx: int) -> str:
+        """Returns human-readable region label for cell_idx, e.g. 'Near-Left (Cell 0)'."""
+        nx = self.grid_cells_x
+        ny = self.grid_cells_y
+        idx = int(cell_idx) % (nx * ny)
+        i = idx // ny
+        j = idx % ny
+
+        row_names = ["Near", "Mid", "Far"] if nx == 3 else [f"Row{i}"]
+        col_names = ["Left", "Center", "Right"] if ny == 3 else [f"Col{j}"]
+
+        r_name = row_names[i] if i < len(row_names) else f"Row{i}"
+        c_name = col_names[j] if j < len(col_names) else f"Col{j}"
+        return f"{r_name}-{c_name} (Cell {idx})"
 
     def _resolve_shader_path(self) -> None:
         """Finds the OmniPBR Shader prim containing inputs:diffuse_color_constant."""
@@ -163,15 +212,16 @@ class LegoBrickRandomisation:
                     return (float(c[0]), float(c[1]), float(c[2]))
         return self.last_color
 
-    def step(self) -> None:
+    def step(self, cell_idx: Optional[int] = None) -> None:
         """
         Performs domain randomization using direct math and prim updates:
-        1. Samples planar position (X, Y) within [pos_min, pos_max].
+        1. Samples planar position (X, Y) within [pos_min, pos_max] or stratified cell.
         2. Samples pitch (resting faces: 0, 90, 180, 270 deg) and yaw (0-360 deg).
         3. Computes dynamic resting elevation (Z = table_z + half_h) flush on table.
         4. Updates PhysX simulation buffer directly and resets velocities to zero.
         5. Updates USD stage transform attributes (xformOp:translate, xformOp:orient).
         6. Samples and applies discrete or continuous albedo color directly to shader prim.
+        7. Redraws debug visualization lines in viewport when debug_draw is active.
         """
         stage = stage_utils.get_current_stage()
         if stage is None:
@@ -185,9 +235,23 @@ class LegoBrickRandomisation:
 
         # 1. Sample planar position (X, Y)
         if self.randomize_pos:
-            x = float(np.random.uniform(self.pos_min[0], self.pos_max[0]))
-            y = float(np.random.uniform(self.pos_min[1], self.pos_max[1]))
+            if self.stratify:
+                if cell_idx is None:
+                    target_cell = self._current_cell_idx
+                    self._current_cell_idx = (self._current_cell_idx + 1) % self.total_cells
+                else:
+                    target_cell = int(cell_idx) % self.total_cells
+
+                self.last_cell_idx = target_cell
+                cx_min, cx_max, cy_min, cy_max = self.get_cell_bounds(target_cell)
+                x = float(np.random.uniform(cx_min, cx_max))
+                y = float(np.random.uniform(cy_min, cy_max))
+            else:
+                self.last_cell_idx = None
+                x = float(np.random.uniform(self.pos_min[0], self.pos_max[0]))
+                y = float(np.random.uniform(self.pos_min[1], self.pos_max[1]))
         else:
+            self.last_cell_idx = None
             x = float((self.pos_min[0] + self.pos_max[0]) / 2.0)
             y = float((self.pos_min[1] + self.pos_max[1]) / 2.0)
 
@@ -256,22 +320,29 @@ class LegoBrickRandomisation:
                 )
             self.set_brick_color(chosen_color)
 
+        strat_info = f", Stratified={self.get_cell_label(self.last_cell_idx)}" if self.last_cell_idx is not None else ""
         print(
-            f"[LegoBrickRandomisation] Center=[{center_pos[0]:.4f}, {center_pos[1]:.4f}, {center_pos[2]:.4f}], "
+            f"[LegoBrickRandomisation] Center=[{center_pos[0]:.4f}, {center_pos[1]:.4f}, {center_pos[2]:.4f}]{strat_info}, "
             f"Half-H={half_h*1000:.1f}mm, Yaw={yaw_z:.1f}°, Pitch={pitch_y:.1f}°, "
             f"Quaternion=[{quat_wxyz[0]:.4f}, {quat_wxyz[1]:.4f}, {quat_wxyz[2]:.4f}, {quat_wxyz[3]:.4f}]"
         )
 
-    def draw_bounding_box(
+        # 7. Redraw real-time debug visualization in viewport
+        if self.debug_draw:
+            self.draw_grid(active_cell_idx=self.last_cell_idx)
+
+    def draw_grid(
         self,
-        color: Tuple[float, float, float, float] = (0.0, 1.0, 0.0, 1.0),
-        width: float = 3.0,
+        active_cell_idx: Optional[int] = None,
+        outer_color: Tuple[float, float, float, float] = (0.0, 1.0, 0.0, 1.0),      # Bright Green
+        divider_color: Tuple[float, float, float, float] = (0.2, 0.8, 0.8, 0.7),    # Dim Cyan
+        active_color: Tuple[float, float, float, float] = (1.0, 0.9, 0.0, 1.0),     # Bright Yellow
+        point_color: Tuple[float, float, float, float] = (1.0, 0.1, 0.1, 1.0),      # Red
         z_offset: float = 0.003,
     ) -> None:
         """
-        Visualizes the randomization bounding box in the Isaac Sim viewport
-        using the debug draw line interface. Draws the outer bounding box
-        expanded by the half-distance extents when draw_half_distance_extents is True.
+        Visualizes the entire workspace envelope, internal grid dividers, active target cell,
+        and centroid crosshair in the Isaac Sim viewport via the debug draw interface.
         """
         if not self.debug_draw:
             return
@@ -279,35 +350,95 @@ class LegoBrickRandomisation:
         try:
             from isaacsim.util.debug_draw import _debug_draw
             draw = _debug_draw.acquire_debug_draw_interface()
+            draw.clear_lines()
         except Exception as e:
             print(f"[LegoBrickRandomisation] Could not acquire debug draw interface: {e}")
             return
 
-        x_min, y_min = self.pos_min[0], self.pos_min[1]
-        x_max, y_max = self.pos_max[0], self.pos_max[1]
-        z_draw = self.table_z + z_offset
+        x_min, y_min = float(self.pos_min[0]), float(self.pos_min[1])
+        x_max, y_max = float(self.pos_max[0]), float(self.pos_max[1])
+        z_draw = float(self.table_z + z_offset)
 
-        max_extent = float(max(self.half_extents[0], self.half_extents[1]))
-        ox_min, ox_max = x_min - max_extent, x_max + max_extent
-        oy_min, oy_max = y_min - max_extent, y_max + max_extent
-        corners = [
-            (ox_min, oy_min, z_draw),
-            (ox_max, oy_min, z_draw),
-            (ox_max, oy_max, z_draw),
-            (ox_min, oy_max, z_draw),
+        starts = []
+        ends = []
+        colors = []
+        widths = []
+
+        # 1. Outer perimeter bounding box (Green, width 3.0)
+        outer_corners = [
+            (x_min, y_min, z_draw),
+            (x_max, y_min, z_draw),
+            (x_max, y_max, z_draw),
+            (x_min, y_max, z_draw),
         ]
-        print(
-            f"[LegoBrickRandomisation] Drew Outer Bounding Box: "
-            f"X=[{ox_min:.4f}, {ox_max:.4f}], Y=[{oy_min:.4f}, {oy_max:.4f}], Z={z_draw:.4f} "
-            f"(Half-Distance Extents: [max_h={max_extent:.4f}])"
-        )
+        for i in range(4):
+            starts.append(outer_corners[i])
+            ends.append(outer_corners[(i + 1) % 4])
+            colors.append(outer_color)
+            widths.append(3.0)
 
-        starts = [corners[i] for i in range(4)]
-        ends = [corners[(i + 1) % 4] for i in range(4)]
-        colors = [color] * 4
-        widths = [width] * 4
+        # 2. Internal Grid Partition Lines (Dim Cyan, width 1.5)
+        if self.stratify and self.grid_cells_x > 1 and self.grid_cells_y > 1:
+            dx = (x_max - x_min) / float(self.grid_cells_x)
+            dy = (y_max - y_min) / float(self.grid_cells_y)
+
+            # Rows along X (lines parallel to Y axis)
+            for i in range(1, self.grid_cells_x):
+                line_x = x_min + i * dx
+                starts.append((line_x, y_min, z_draw))
+                ends.append((line_x, y_max, z_draw))
+                colors.append(divider_color)
+                widths.append(1.5)
+
+            # Columns along Y (lines parallel to X axis)
+            for j in range(1, self.grid_cells_y):
+                line_y = y_min + j * dy
+                starts.append((x_min, line_y, z_draw))
+                ends.append((x_max, line_y, z_draw))
+                colors.append(divider_color)
+                widths.append(1.5)
+
+        # 3. Highlight Active Cell (Bright Yellow, width 3.5)
+        if self.stratify and active_cell_idx is not None:
+            cx_min, cx_max, cy_min, cy_max = self.get_cell_bounds(active_cell_idx)
+            cell_corners = [
+                (cx_min, cy_min, z_draw + 0.0005),
+                (cx_max, cy_min, z_draw + 0.0005),
+                (cx_max, cy_max, z_draw + 0.0005),
+                (cx_min, cy_max, z_draw + 0.0005),
+            ]
+            for i in range(4):
+                starts.append(cell_corners[i])
+                ends.append(cell_corners[(i + 1) % 4])
+                colors.append(active_color)
+                widths.append(3.5)
+
+        # 4. Brick Centroid Marker (+) (Red crosshair, width 2.5)
+        if self.last_center_pos is not None:
+            px = float(self.last_center_pos[0])
+            py = float(self.last_center_pos[1])
+            pz = z_draw + 0.001
+            arm = 0.005  # 5 mm crosshair
+            starts.append((px - arm, py, pz))
+            ends.append((px + arm, py, pz))
+            colors.append(point_color)
+            widths.append(2.5)
+
+            starts.append((px, py - arm, pz))
+            ends.append((px, py + arm, pz))
+            colors.append(point_color)
+            widths.append(2.5)
 
         draw.draw_lines(starts, ends, colors, widths)
+
+    def draw_bounding_box(
+        self,
+        color: Tuple[float, float, float, float] = (0.0, 1.0, 0.0, 1.0),
+        width: float = 3.0,
+        z_offset: float = 0.003,
+    ) -> None:
+        """Compatibility wrapper for draw_grid()."""
+        self.draw_grid(active_cell_idx=self.last_cell_idx, outer_color=color, z_offset=z_offset)
 
     def clear_bounding_box(self) -> None:
         """Clears debug draw lines from the viewport."""
