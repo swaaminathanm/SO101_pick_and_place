@@ -48,8 +48,8 @@ class LegoBrickRandomisation:
         self,
         brick_prim_path: str = RED_BRICK_PRIM_PATH,
         rigid_prim: Any = None,
-        pos_min: Tuple[float, float, float] = (0.22, -0.20, WORKSPACE_HEIGHT),
-        pos_max: Tuple[float, float, float] = (0.30, -0.01, WORKSPACE_HEIGHT),
+        pos_min: Tuple[float, float, float] = (0.22, -0.11, WORKSPACE_HEIGHT),
+        pos_max: Tuple[float, float, float] = (0.27, -0.02, WORKSPACE_HEIGHT),
         y_rot_choices: Optional[List[float]] = None,
         x_rot_choices: Optional[List[float]] = None,
         z_rot_range: Tuple[float, float] = DEFAULT_Z_ROT_RANGE,
@@ -57,6 +57,7 @@ class LegoBrickRandomisation:
         half_extents: Optional[np.ndarray] = None,
         rot_min: Optional[Tuple[float, float, float]] = None,
         rot_max: Optional[Tuple[float, float, float]] = None,
+        randomize_pos: bool = True,
         randomize_color: bool = True,
         color_choices: Optional[List[Tuple[float, float, float]]] = DEFAULT_LEGO_COLORS,
         color_min: Tuple[float, float, float] = (0.0, 0.0, 0.0),
@@ -80,6 +81,7 @@ class LegoBrickRandomisation:
         self.z_rot_range = z_rot_range
         self.rot_min = rot_min
         self.rot_max = rot_max
+        self.randomize_pos = randomize_pos
 
         self.randomize_color = randomize_color
         self.color_choices = color_choices
@@ -182,8 +184,12 @@ class LegoBrickRandomisation:
         self._resolve_shader_path()
 
         # 1. Sample planar position (X, Y)
-        x = float(np.random.uniform(self.pos_min[0], self.pos_max[0]))
-        y = float(np.random.uniform(self.pos_min[1], self.pos_max[1]))
+        if self.randomize_pos:
+            x = float(np.random.uniform(self.pos_min[0], self.pos_max[0]))
+            y = float(np.random.uniform(self.pos_min[1], self.pos_max[1]))
+        else:
+            x = float((self.pos_min[0] + self.pos_max[0]) / 2.0)
+            y = float((self.pos_min[1] + self.pos_max[1]) / 2.0)
 
         # 2. Sample orientation using pitch Y resting faces and tabletop yaw Z
         roll_x = float(np.random.choice(self.x_rot_choices))

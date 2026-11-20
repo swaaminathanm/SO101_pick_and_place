@@ -6,7 +6,7 @@ joint_limit_buffers: [.01, .01, .01, .01, .01]
 rmp_params:
     cspace_target_rmp:
         metric_scalar: 50.
-        position_gain: 100.
+        position_gain: 150.
         damping_gain: 50.
         robust_position_term_thresh: .5
         inertia: 1.

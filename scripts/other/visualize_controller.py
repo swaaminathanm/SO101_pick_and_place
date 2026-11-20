@@ -145,8 +145,9 @@ def main():
             b_bin = bin_pos.numpy()[0] if hasattr(bin_pos, "numpy") else np.asarray(bin_pos)[0]
             b_bin_ori = bin_ori.numpy()[0] if hasattr(bin_ori, "numpy") else np.asarray(bin_ori)[0]
 
-            # Step the controller
-            controller.step(b_pos, b_ori, b_bin)
+            # Step the controller and apply commanded targets
+            action = controller.step(b_pos, b_ori, b_bin)
+            env.apply_action(action)
 
             # Check if task succeeded (brick physically inside bin) and if arm finished cycle
             is_success = env.is_brick_in_bin(brick_pos=b_pos, bin_pos=b_bin, bin_ori=b_bin_ori)

@@ -157,8 +157,9 @@ def main():
             b_bin = bin_pos.numpy()[0] if hasattr(bin_pos, "numpy") else np.asarray(bin_pos)[0]
             b_bin_ori = bin_ori.numpy()[0] if hasattr(bin_ori, "numpy") else np.asarray(bin_ori)[0]
 
-            # Step the controller (executing state machine phases)
-            controller.step(b_pos, b_ori, b_bin)
+            # Step the controller and apply commanded targets
+            action = controller.step(b_pos, b_ori, b_bin)
+            env.apply_action(action)
 
             # Retrieve synchronized observations (joint states + camera images)
             if ENABLE_CAMERAS and step % 60 == 0:

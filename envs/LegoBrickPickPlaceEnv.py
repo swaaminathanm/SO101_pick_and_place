@@ -55,7 +55,7 @@ WORKSPACE_MAT_USD_PATH = os.path.join(PROJECT_ROOT, "assets", "D00620", "simread
 # Lego brick assets
 LEGO_RED_USD_PATH = os.path.join(PROJECT_ROOT, "assets", "lego_brick_red.usd")
 LEGO_HALF_HEIGHT: float = LEGO_BRICK_HALF_HEIGHT      # Half-height at scale 0.10 (keeps bottom resting on mat)
-LEGO_RED_INIT_POS = [0.18, -0.10, WORKSPACE_HEIGHT + LEGO_HALF_HEIGHT]
+LEGO_RED_INIT_POS = [0.245, -0.065, WORKSPACE_HEIGHT + LEGO_HALF_HEIGHT]
 
 BIN_USD_PATH = os.path.join(PROJECT_ROOT, "assets", "D00935", "simready_usd", "D00935.usd")
 BIN_SCALE = 0.4
@@ -495,7 +495,12 @@ class LegoBrickPickPlaceEnv:
     def initialize_after_play(self):
         """Initializes joint positions, world interface, and cameras after simulation play."""
         dof_count = self._articulation.num_dofs
-        init_pos = [0.0] * dof_count
+        # Default ready stance: Elbow-Up [pan=0, lift=-20°, elbow=+40°, wrist_flex=90°, wrist_roll=0, gripper=open]
+        init_pos = [0.0, -0.3491, 0.6981, 1.5708, 0.0, 1.7453]
+        if dof_count > len(init_pos):
+            init_pos += [0.0] * (dof_count - len(init_pos))
+        else:
+            init_pos = init_pos[:dof_count]
         self._articulation.set_dof_positions(init_pos)
         self._articulation.set_dof_position_targets(init_pos)
         self._articulation.set_dof_velocities([0.0] * dof_count)
@@ -508,6 +513,17 @@ class LegoBrickPickPlaceEnv:
         # Initialize Camera Rig annotators
         if self._camera_rig is not None:
             self._camera_rig.initialize()
+
+    def apply_action(self, action: np.ndarray) -> None:
+        """
+        Applies 6-DoF joint position targets to the robot articulation.
+
+        Args:
+            action: Commanded joint target positions [pan, lift, elbow, w_flex, w_roll, gripper] (6,) in radians.
+        """
+        if self._articulation is not None:
+            targets = np.asarray(action, dtype=np.float32).flatten()[:6]
+            self._articulation.set_dof_position_targets(targets)
 
     def get_observations(self) -> dict:
         """
@@ -606,7 +622,58 @@ class LegoBrickPickPlaceEnv:
 
         print(f"\n>>> [Episode {self._episode_id}] [RESET] Randomizing Workspace & Domain (Single Red Lego Brick)...")
         
-        # Step each replicator domain randomizer in the injected list (brick, bin, etc.)
+        # 1. BASELINE RESET: Clean slate (nominal tabletop positions & zero velocities)
+        if len(self.lego_prims) > 0:
+            init_brick_pos = list(LEGO_RED_INIT_POS)
+            init_brick_ori = [1.0, 0.0, 0.0, 0.0]
+
+            self.lego_prims[0].set_world_poses(
+                positions=[init_brick_pos],
+                orientations=[init_brick_ori],
+            )
+            self.lego_prims[0].set_velocities(
+                linear_velocities=[[0.0, 0.0, 0.0]],
+                angular_velocities=[[0.0, 0.0, 0.0]],
+            )
+
+            stage = stage_utils.get_current_stage()
+            brick_prim = stage.GetPrimAtPath(self._RED_BRICK_PATH)
+            if brick_prim and brick_prim.IsValid():
+                trans_attr = brick_prim.GetAttribute("xformOp:translate")
+                if trans_attr and trans_attr.IsValid():
+                    t_type = str(trans_attr.GetTypeName())
+                    vec = (
+                        Gf.Vec3d(*init_brick_pos)
+                        if ("Vec3d" in t_type or "double" in t_type)
+                        else Gf.Vec3f(*init_brick_pos)
+                    )
+                    trans_attr.Set(vec)
+                orient_attr = brick_prim.GetAttribute("xformOp:orient")
+                if orient_attr and orient_attr.IsValid():
+                    o_type = str(orient_attr.GetTypeName())
+                    if "Quatd" in o_type:
+                        orient_attr.Set(Gf.Quatd(1.0, Gf.Vec3d(0.0, 0.0, 0.0)))
+                    else:
+                        orient_attr.Set(Gf.Quatf(1.0, Gf.Vec3f(0.0, 0.0, 0.0)))
+
+        if self.bin_obj is not None:
+            init_bin_pos = [0.25, 0.12, WORKSPACE_HEIGHT]
+            init_bin_ori = [1.0, 0.0, 0.0, 0.0]
+            self.bin_obj.set_world_poses(
+                positions=[init_bin_pos],
+                orientations=[init_bin_ori],
+            )
+            self.bin_obj.set_velocities(
+                linear_velocities=[[0.0, 0.0, 0.0]],
+                angular_velocities=[[0.0, 0.0, 0.0]],
+            )
+            if hasattr(self, "bin_xform") and self.bin_xform is not None:
+                self.bin_xform.set_world_poses(
+                    positions=[init_bin_pos],
+                    orientations=[init_bin_ori],
+                )
+
+        # 2. DOMAIN RANDOMIZATION: Step randomizers to override baseline poses if active
         for r in self.randomizers:
             r.step()
 
@@ -617,9 +684,14 @@ class LegoBrickPickPlaceEnv:
             bo = b_ori.numpy()[0] if hasattr(b_ori, "numpy") else np.asarray(b_ori)[0]
             print(f"  [Episode {self._episode_id}] [Reset] Bin Pos: [{bp[0]:.4f}, {bp[1]:.4f}, {bp[2]:.4f}], Ori: [{bo[0]:.4f}, {bo[1]:.4f}, {bo[2]:.4f}, {bo[3]:.4f}]")
 
-        # Reset Robot Arm joints to home with slight noise (+- 2 degrees)
+        # Reset Robot Arm joints to Elbow-Up ready stance with slight noise (+- 2 degrees)
         dof_count = self._articulation.num_dofs
-        noisy_pose = [random.uniform(-0.035, 0.035) for _ in range(dof_count)]
+        elbow_up_home = [0.0, -0.3491, 0.6981, 1.5708, 0.0, 1.7453]
+        if dof_count > len(elbow_up_home):
+            elbow_up_home += [0.0] * (dof_count - len(elbow_up_home))
+        else:
+            elbow_up_home = elbow_up_home[:dof_count]
+        noisy_pose = [elbow_up_home[i] + random.uniform(-0.035, 0.035) for i in range(dof_count)]
         if dof_count > 5:
             # Keep gripper fully open on reset (+100 deg = 1.7453 rad)
             noisy_pose[5] = 1.7453

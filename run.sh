@@ -12,7 +12,7 @@ fi
 
 if [ -z "$1" ]; then
     echo "Usage:   ./run.sh <path_to_script.py> [args...]"
-    echo "Example: ./run.sh scripts/run_pick_and_place.py"
+    echo "Example: ./run.sh scripts/other/sim_run.py"
     exit 1
 fi
 

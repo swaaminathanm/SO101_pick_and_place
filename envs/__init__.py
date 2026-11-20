@@ -21,6 +21,7 @@ from envs.constants import (
 
 __all__ = [
     "LegoBrickPickPlaceEnv",
+    "SO101LegoPickPlaceGymEnv",
     "WORKSPACE_HEIGHT",
     "WORKSPACE_LENGTH",
     "WORKSPACE_WIDTH",
@@ -39,6 +40,11 @@ class _EnvsModule(ModuleType):
     @property
     def LegoBrickPickPlaceEnv(self):
         from .LegoBrickPickPlaceEnv import LegoBrickPickPlaceEnv as _cls
+        return _cls
+
+    @property
+    def SO101LegoPickPlaceGymEnv(self):
+        from .SO101LegoPickPlaceGymEnv import SO101LegoPickPlaceGymEnv as _cls
         return _cls
 
 

@@ -1,0 +1,25 @@
+defaults:
+  - stage: stage1
+  - _self_
+
+# Prevent Hydra from changing current working directory
+hydra:
+  job:
+    chdir: false
+  run:
+    dir: outputs/${now:%Y-%m-%d}/${now:%H-%M-%S}
+
+# Execution mode: "all" (generate then train), "generate-dataset", or "train"
+mode: "all"
+
+dataset:
+  output_dir: "dataset/${stage.name}"
+
+training:
+  output_dir: "checkpoints/act_${stage.name}"
+  epochs: 60
+  batch_size: 16
+  lr: 1e-4
+  chunk_size: 50
+  kl_weight: 10.0
+  checkpoint: null

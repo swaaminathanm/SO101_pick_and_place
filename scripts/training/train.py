@@ -1,0 +1,233 @@
+import os
+import sys
+import json
+import time
+import argparse
+import numpy as np
+
+# Ensure torch can be imported when running standalone under Isaac Sim
+try:
+    import torch
+    from torch.utils.data import DataLoader
+except (ModuleNotFoundError, OSError):
+    try:
+        from isaacsim import SimulationApp
+        _sim_app = SimulationApp({"headless": True})
+        import torch
+        from torch.utils.data import DataLoader
+    except Exception:
+        raise
+
+# Add project root to sys.path
+CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+PROJECT_ROOT = os.path.dirname(os.path.dirname(CURRENT_DIR))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from models.act import ACTPolicy
+from models.dataset import SO101LeRobotDataset
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Train ACT Policy for SO-101 Pick-and-Place")
+    parser.add_argument("--dataset-dir", type=str, default="dataset/so101_pick_place_sim/lerobot_dataset", help="Path to LeRobot dataset")
+    parser.add_argument("--output-dir", type=str, default="checkpoints", help="Directory to save model checkpoints and stats")
+    parser.add_argument("--epochs", type=int, default=50, help="Number of training epochs")
+    parser.add_argument("--batch-size", type=int, default=16, help="Batch size for training")
+    parser.add_argument("--lr", type=float, default=1e-4, help="Learning rate for AdamW")
+    parser.add_argument("--weight-decay", type=float, default=1e-4, help="Weight decay for AdamW")
+    parser.add_argument("--kl-weight", type=float, default=10.0, help="Beta weighting for KL divergence loss")
+    parser.add_argument("--chunk-size", type=int, default=50, help="Action chunk length (K)")
+    parser.add_argument("--hidden-dim", type=int, default=256, help="Transformer hidden dimension")
+    parser.add_argument("--pretrained-backbone", action="store_true", default=True, help="Use pretrained ImageNet ResNet-18 weights")
+    parser.add_argument("--no-pretrained-backbone", dest="pretrained_backbone", action="store_false", help="Train ResNet-18 from scratch")
+    parser.add_argument("--checkpoint", "--resume-checkpoint", dest="resume_checkpoint", type=str, default=None, help="Path to checkpoint (.pt) to resume/fine-tune from")
+    parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu", help="Device to use")
+    return parser.parse_known_args()[0]
+
+
+def main():
+    args = parse_args()
+    os.makedirs(args.output_dir, exist_ok=True)
+    device = torch.device(args.device)
+
+    print("========================================================")
+    print("      ACT (Action Chunking with Transformers) Training  ")
+    print(f"  Dataset:      {args.dataset_dir}")
+    print(f"  Output Dir:   {args.output_dir}")
+    print(f"  Epochs:       {args.epochs} | Batch Size: {args.batch_size}")
+    print(f"  Chunk Size:   {args.chunk_size} steps (K)")
+    print(f"  Device:       {device} ({torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'})")
+    print("========================================================\n")
+
+    # -----------------------------------------------------------------
+    # 1. Dataset Train/Val Split
+    # -----------------------------------------------------------------
+    # We find how many parquet files exist in the dataset
+    parquet_pattern = os.path.join(PROJECT_ROOT, args.dataset_dir, "data", "chunk-*", "*.parquet")
+    import glob
+    all_files = sorted(glob.glob(parquet_pattern))
+    total_episodes = len(all_files)
+    if total_episodes == 0:
+        raise FileNotFoundError(f"No episodes found at {parquet_pattern}")
+
+    # Automatically reserve 1% of episodes for validation (minimum 1 episode)
+    val_count = max(1, int(round(total_episodes * 0.05)))
+    train_indices = list(range(total_episodes - val_count))
+    val_indices = list(range(total_episodes - val_count, total_episodes))
+
+    print(f"[Split] Total: {total_episodes} episodes | Train: {len(train_indices)} eps | Val: {len(val_indices)} eps")
+
+    # Load Train Dataset (computes normalization stats)
+    train_dataset = SO101LeRobotDataset(
+        dataset_dir=os.path.join(PROJECT_ROOT, args.dataset_dir),
+        chunk_size=args.chunk_size,
+        img_size=(224, 224),
+        cache_in_memory=True,
+        episode_indices=train_indices,
+    )
+
+    # Load Val Dataset (uses same stats as train!)
+    val_dataset = SO101LeRobotDataset(
+        dataset_dir=os.path.join(PROJECT_ROOT, args.dataset_dir),
+        chunk_size=args.chunk_size,
+        img_size=(224, 224),
+        cache_in_memory=True,
+        stats=train_dataset.stats,
+        episode_indices=val_indices,
+    )
+
+    # Save Normalization Stats to output_dir for inference
+    stats_path = os.path.join(args.output_dir, "stats.json")
+    with open(stats_path, "w") as f:
+        json.dump(train_dataset.stats, f, indent=2)
+    print(f"[Stats] Saved dataset normalization stats to: {stats_path}")
+
+    train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True, drop_last=True)
+    val_loader = DataLoader(val_dataset, batch_size=args.batch_size, shuffle=False)
+
+    # -----------------------------------------------------------------
+    # 2. Instantiate Model & Optimizer
+    # -----------------------------------------------------------------
+    policy = ACTPolicy(
+        state_dim=6,
+        action_dim=6,
+        chunk_size=args.chunk_size,
+        hidden_dim=args.hidden_dim,
+        latent_dim=32,
+        camera_names=("overhead", "wrist"),
+        pretrained_backbone=args.pretrained_backbone,
+        kl_weight=args.kl_weight,
+    ).to(device)
+
+    best_val_loss = float("inf")
+    if args.resume_checkpoint:
+        resume_path = args.resume_checkpoint
+        if not os.path.isabs(resume_path) and not os.path.exists(resume_path):
+            resume_path = os.path.join(PROJECT_ROOT, resume_path)
+        if os.path.exists(resume_path):
+            ckpt = torch.load(resume_path, map_location=device)
+            policy.load_state_dict(ckpt["model_state_dict"])
+            best_val_loss = ckpt.get("val_loss", float("inf"))
+            print(f"[Resume] Successfully loaded model weights from: {resume_path} (Previous Val Loss: {best_val_loss:.4f})")
+        else:
+            print(f"[Warning] Resume checkpoint {resume_path} not found! Training from scratch.")
+
+    optimizer = torch.optim.AdamW(policy.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=args.lr * 0.1)
+
+    # -----------------------------------------------------------------
+    # 3. Training Loop
+    # -----------------------------------------------------------------
+    best_checkpoint_path = os.path.join(args.output_dir, "best_policy.pt")
+
+    for epoch in range(1, args.epochs + 1):
+        epoch_start = time.time()
+
+        # Training Phase
+        policy.train()
+        train_total_loss = 0.0
+        train_l1_loss = 0.0
+        train_kl_loss = 0.0
+
+        for batch in train_loader:
+            images = {
+                "overhead": batch["images"]["overhead"].to(device),
+                "wrist": batch["images"]["wrist"].to(device),
+            }
+            state = batch["state"].to(device)
+            actions = batch["actions"].to(device)
+
+            optimizer.zero_grad()
+            _, loss_dict = policy(images=images, state=state, actions=actions)
+            loss = loss_dict["loss"]
+            loss.backward()
+            optimizer.step()
+
+            train_total_loss += loss.item()
+            train_l1_loss += loss_dict["l1_loss"].item()
+            train_kl_loss += loss_dict["kl_loss"].item()
+
+        scheduler.step()
+
+        num_train_batches = len(train_loader)
+        avg_train_total = train_total_loss / num_train_batches
+        avg_train_l1 = train_l1_loss / num_train_batches
+        avg_train_kl = train_kl_loss / num_train_batches
+
+        # Validation Phase
+        policy.eval()
+        val_total_loss = 0.0
+        val_l1_loss = 0.0
+        val_kl_loss = 0.0
+
+        with torch.no_grad():
+            for batch in val_loader:
+                images = {
+                    "overhead": batch["images"]["overhead"].to(device),
+                    "wrist": batch["images"]["wrist"].to(device),
+                }
+                state = batch["state"].to(device)
+                actions = batch["actions"].to(device)
+
+                _, loss_dict = policy(images=images, state=state, actions=actions)
+                val_total_loss += loss_dict["loss"].item()
+                val_l1_loss += loss_dict["l1_loss"].item()
+                val_kl_loss += loss_dict["kl_loss"].item()
+
+        num_val_batches = max(1, len(val_loader))
+        avg_val_total = val_total_loss / num_val_batches
+        avg_val_l1 = val_l1_loss / num_val_batches
+        avg_val_kl = val_kl_loss / num_val_batches
+
+        elapsed = time.time() - epoch_start
+        print(f"Epoch [{epoch:2d}/{args.epochs:2d}] ({elapsed:.1f}s) | "
+              f"Train Loss: {avg_train_total:.4f} (L1: {avg_train_l1:.4f}, KL: {avg_train_kl:.4f}) | "
+              f"Val Loss: {avg_val_total:.4f} (Val L1: {avg_val_l1:.4f})")
+
+        # Save Best Policy based on Validation Loss
+        if avg_val_total < best_val_loss:
+            best_val_loss = avg_val_total
+            torch.save({
+                "epoch": epoch,
+                "model_state_dict": policy.state_dict(),
+                "optimizer_state_dict": optimizer.state_dict(),
+                "val_loss": best_val_loss,
+                "val_l1": avg_val_l1,
+                "stats": train_dataset.stats,
+            }, best_checkpoint_path)
+            print(f"  >>> [*] Best model saved to {best_checkpoint_path} (Val Loss: {best_val_loss:.4f})")
+
+    print("\n========================================================")
+    print("                 Training Complete!                     ")
+    print(f"  Best Val Loss: {best_val_loss:.4f}")
+    print(f"  Saved Model:   {best_checkpoint_path}")
+    print(f"  Saved Stats:   {stats_path}")
+    print("========================================================\n")
+
+    if "_sim_app" in locals() or "_sim_app" in globals():
+        _sim_app.close()
+
+
+if __name__ == "__main__":
+    main()

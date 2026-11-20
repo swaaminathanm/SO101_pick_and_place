@@ -1,0 +1,415 @@
+"""
+Standard Farama Gymnasium Environment for SO-101 Lego Brick Pick-and-Place in Isaac Sim.
+"""
+
+import os
+import sys
+import numpy as np
+import gymnasium as gym
+from gymnasium import spaces
+from typing import Dict, Any, Tuple, Optional
+import cv2
+
+# Ensure project root is in sys.path
+CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+PROJECT_ROOT = os.path.dirname(CURRENT_DIR)
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+
+class SO101LegoPickPlaceGymEnv(gym.Env):
+    """
+    Gymnasium-compliant environment for SO-101 robot arm pick-and-place.
+
+    Action Space:
+        Box(6,) in radians: [shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll, gripper]
+
+    Observation Space (Dict):
+        - 'overhead_rgb': Box(224, 224, 3) uint8 [0, 255]
+        - 'wrist_rgb': Box(224, 224, 3) uint8 [0, 255]
+        - 'joint_positions': Box(6,) float32 in radians
+    """
+    metadata = {"render_modes": ["human", "rgb_array"], "render_fps": 30}
+
+    def __init__(
+        self,
+        simulation_app,
+        img_size: Optional[Tuple[int, int]] = (224, 224),
+        decimation: int = 2,           # 60 Hz physics / 2 = 30 Hz policy frequency
+        max_episode_steps: int = 600,   # 20 seconds at 30 Hz
+        render_mode: Optional[str] = "human",
+        randomize: bool = False,
+        brick_rot: str = "full",
+        randomize_color: bool = True,
+        randomize_bin: bool = True,
+        randomize_lighting: bool = True,
+        randomize_brick_pos: bool = True,
+    ):
+        super().__init__()
+        self.simulation_app = simulation_app
+        self.img_size = img_size
+        self.decimation = decimation
+        self.max_episode_steps = max_episode_steps
+        self.render_mode = render_mode
+        self.randomize = randomize
+        self.brick_rot = brick_rot
+        self.randomize_color = randomize_color
+        self.randomize_bin = randomize_bin
+        self.randomize_lighting = randomize_lighting
+        self.randomize_brick_pos = randomize_brick_pos
+
+        self._current_step = 0
+        self._episode_count = 0
+
+        # -------------------------------------------------------------
+        # Action & Observation Spaces
+        # -------------------------------------------------------------
+        # 6 DoF: shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll, gripper
+        self.action_space = spaces.Box(
+            low=np.array([-1.57, -1.0, -1.0, 0.0, -2.5, -0.1], dtype=np.float32),
+            high=np.array([1.57, 1.0, 1.0, 1.8, 2.5, 1.5], dtype=np.float32),
+            dtype=np.float32,
+        )
+
+        img_shape = (
+            (self.img_size[0], self.img_size[1], 3)
+            if self.img_size is not None
+            else (720, 1280, 3)
+        )
+
+        self.observation_space = spaces.Dict({
+            "overhead_rgb": spaces.Box(
+                low=0, high=255, shape=img_shape, dtype=np.uint8
+            ),
+            "wrist_rgb": spaces.Box(
+                low=0, high=255, shape=img_shape, dtype=np.uint8
+            ),
+            "joint_positions": spaces.Box(
+                low=-np.pi, high=np.pi, shape=(6,), dtype=np.float32
+            ),
+            "joint_velocities": spaces.Box(
+                low=-np.inf, high=np.inf, shape=(6,), dtype=np.float32
+            ),
+        })
+
+        # -------------------------------------------------------------
+        # Lazy imports for Isaac Sim (requires active SimulationApp)
+        # -------------------------------------------------------------
+        import isaacsim.core.experimental.utils.app as app_utils
+        from isaacsim.core.simulation_manager import SimulationManager
+        from envs.LegoBrickPickPlaceEnv import LegoBrickPickPlaceEnv
+        from envs.constants import (
+            ROBOT_PRIM_PATH,
+            RED_BRICK_PRIM_PATH,
+            BLUE_BRICK_PRIM_PATH,
+            BIN_PRIM_PATH,
+            WALLS_PRIM_PATH,
+            WALL_BACK_PRIM_PATH,
+            WALL_RIGHT_PRIM_PATH,
+            WALL_FRONT_PRIM_PATH,
+            WALL_CEILING_PRIM_PATH,
+        )
+        from motion import SO101WorldInterface
+        from randomisation import (
+            LegoBrickRandomisation,
+            BinRandomisation,
+            TabletopLightingRandomisation,
+        )
+
+        self._app_utils = app_utils
+        self._sim_manager = SimulationManager
+
+        # Setup 60 Hz physics
+        SimulationManager.setup_simulation(dt=1.0 / 60.0, device="cuda")
+
+        self.world_interface = SO101WorldInterface(
+            robot_prim_path=ROBOT_PRIM_PATH,
+            exclude_prim_paths=[
+                ROBOT_PRIM_PATH, RED_BRICK_PRIM_PATH, BLUE_BRICK_PRIM_PATH,
+                WALLS_PRIM_PATH, WALL_BACK_PRIM_PATH, WALL_RIGHT_PRIM_PATH,
+                WALL_FRONT_PRIM_PATH, WALL_CEILING_PRIM_PATH,
+            ],
+            search_box_min=[-10.0, -10.0, -10.0],
+            search_box_max=[10.0, 10.0, 10.0],
+            safety_margin=0.01,
+        )
+
+        if self.randomize:
+            self.randomizers = []
+
+            # 1. Lego Brick Randomizer
+            brick_rot_mode = str(self.brick_rot).lower()
+            if brick_rot_mode == "none":
+                x_choices = [0.0]
+                y_choices = [0.0]
+                z_range = (0.0, 0.0)
+            elif brick_rot_mode == "yaw":
+                x_choices = [0.0]
+                y_choices = [0.0]
+                z_range = (0.0, 360.0)
+            else:  # "full"
+                x_choices = None
+                y_choices = None
+                z_range = (0.0, 360.0)
+
+            brick_rand = LegoBrickRandomisation(
+                brick_prim_path=RED_BRICK_PRIM_PATH,
+                x_rot_choices=x_choices,
+                y_rot_choices=y_choices,
+                z_rot_range=z_range,
+                randomize_color=self.randomize_color,
+                randomize_pos=self.randomize_brick_pos,
+            )
+            self.randomizers.append(brick_rand)
+
+            # 2. Bin Randomizer
+            if self.randomize_bin:
+                self.randomizers.append(BinRandomisation(bin_prim_path=BIN_PRIM_PATH))
+
+            # 3. Tabletop Lighting Randomizer
+            if self.randomize_lighting:
+                self.randomizers.append(TabletopLightingRandomisation())
+        else:
+            self.randomizers = []
+
+        self.sim_env = LegoBrickPickPlaceEnv(
+            simulation_app=self.simulation_app,
+            world_interface=self.world_interface,
+            enable_cameras=True,
+            randomizers=self.randomizers,
+        )
+        self.sim_env.setup_scene()
+
+        # Start simulation playback
+        self._app_utils.play()
+        self.simulation_app.update()
+        self.sim_env.initialize_after_play()
+
+    @property
+    def articulation(self):
+        """Returns the SO-101 Articulation prim wrapper."""
+        return self.sim_env._articulation
+
+    def is_brick_in_bin(self, margin: float = 0.005) -> bool:
+        """Determines whether the target Lego brick is physically located inside the bin."""
+        return self.sim_env.is_brick_in_bin(margin=margin)
+
+    def _get_obs(self) -> Dict[str, np.ndarray]:
+        """Fetches raw observations from sensors and formats them into observation_space."""
+        raw_obs = self.sim_env.get_observations()
+
+        # Joint positions [6]
+        q_pos = raw_obs.get("joint_positions", np.zeros(6, dtype=np.float32))
+        q_pos = np.asarray(q_pos, dtype=np.float32).flatten()[:6]
+
+        # Joint velocities [6]
+        q_vel = raw_obs.get("joint_velocities", np.zeros(6, dtype=np.float32))
+        q_vel = np.asarray(q_vel, dtype=np.float32).flatten()[:6]
+
+        default_shape = (
+            (self.img_size[0], self.img_size[1], 3)
+            if self.img_size is not None
+            else (720, 1280, 3)
+        )
+
+        # Overhead Camera Image
+        ov_raw = raw_obs.get("overhead_rgb")
+        if ov_raw is not None:
+            if ov_raw.ndim == 3 and ov_raw.shape[-1] == 4:
+                ov_raw = ov_raw[..., :3]
+            if self.img_size is not None:
+                ov_img = cv2.resize(ov_raw, (self.img_size[1], self.img_size[0]), interpolation=cv2.INTER_AREA)
+            else:
+                ov_img = ov_raw
+        else:
+            ov_img = np.zeros(default_shape, dtype=np.uint8)
+
+        # Wrist Camera Image
+        wr_raw = raw_obs.get("wrist_rgb")
+        if wr_raw is not None:
+            if wr_raw.ndim == 3 and wr_raw.shape[-1] == 4:
+                wr_raw = wr_raw[..., :3]
+            if self.img_size is not None:
+                wr_img = cv2.resize(wr_raw, (self.img_size[1], self.img_size[0]), interpolation=cv2.INTER_AREA)
+            else:
+                wr_img = wr_raw
+        else:
+            wr_img = np.zeros(default_shape, dtype=np.uint8)
+
+        return {
+            "overhead_rgb": ov_img.astype(np.uint8),
+            "wrist_rgb": wr_img.astype(np.uint8),
+            "joint_positions": q_pos.astype(np.float32),
+            "joint_velocities": q_vel.astype(np.float32),
+        }
+
+    def reset(
+        self,
+        *,
+        seed: Optional[int] = None,
+        options: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[Dict[str, np.ndarray], Dict[str, Any]]:
+        """
+        Resets environment to a new randomized episode state.
+        Returns:
+            obs: Dict matching self.observation_space
+            info: Diagnostics dict
+        """
+        super().reset(seed=seed)
+        if seed is not None:
+            np.random.seed(seed)
+        self._current_step = 0
+        self._episode_count += 1
+
+        episode_id = options.get("episode_id", self._episode_count) if options else self._episode_count
+
+        # Domain randomization (brick position, bin position, light intensity, arm home pose)
+        self.sim_env.reset_domain(episode_id=episode_id)
+
+        # Step physics a few frames to let objects settle on the tabletop
+        for _ in range(10):
+            self.simulation_app.update()
+            if self.world_interface:
+                self.world_interface.sync()
+
+        obs = self._get_obs()
+        info = {
+            "is_success": False,
+            "episode": self._episode_count,
+            "step": self._current_step,
+        }
+        return obs, info
+
+    def step(
+        self, action: np.ndarray
+    ) -> Tuple[Dict[str, np.ndarray], float, bool, bool, Dict[str, Any]]:
+        """
+        Executes one control step (decimated across physics sub-steps).
+
+        Args:
+            action: Command joint targets (6,) in radians.
+
+        Returns:
+            obs: Observation dict
+            reward: 1.0 if brick is successfully in bin, 0.0 otherwise
+            terminated: True if goal reached (brick inside bin)
+            truncated: True if max_episode_steps exceeded
+            info: Diagnostics dict
+        """
+        self._current_step += 1
+        target_joints = np.asarray(action, dtype=np.float32).flatten()[:6]
+
+        # Send target joint position commands to the SO-101 articulation
+        self.sim_env._articulation.set_dof_position_targets(target_joints)
+
+        # Step physics for `decimation` steps (e.g. 2 physics frames at 60 Hz = 30 Hz control)
+        for _ in range(self.decimation):
+            self.simulation_app.update()
+            if self.world_interface:
+                self.world_interface.sync()
+
+        # Check task completion
+        is_success = self.sim_env.is_brick_in_bin()
+
+        reward = 1.0 if is_success else 0.0
+        terminated = bool(is_success)
+        truncated = bool(self._current_step >= self.max_episode_steps)
+
+        obs = self._get_obs()
+        info = {
+            "is_success": is_success,
+            "step": self._current_step,
+            "episode": self._episode_count,
+        }
+
+        return obs, reward, terminated, truncated, info
+
+    def get_object_poses(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """
+        Returns world poses for target Lego brick and Bin:
+            (brick_pos [3], brick_ori [4], bin_pos [3], bin_ori [4]) as float32 numpy arrays.
+        """
+        def _to_np(val):
+            if hasattr(val, "cpu"):
+                return val.cpu().numpy()
+            elif hasattr(val, "numpy"):
+                return val.numpy()
+            return np.asarray(val)
+
+        brick_pos_raw, brick_ori_raw = self.sim_env.lego_prims[0].get_world_poses()
+        bin_pos_raw, bin_ori_raw = self.sim_env.bin_prim.get_world_poses()
+
+        b_pos = _to_np(brick_pos_raw).flatten()[:3].astype(np.float32)
+        b_ori = _to_np(brick_ori_raw).flatten()[:4].astype(np.float32)
+        b_bin = _to_np(bin_pos_raw).flatten()[:3].astype(np.float32)
+        b_bin_ori = _to_np(bin_ori_raw).flatten()[:4].astype(np.float32)
+
+        return b_pos, b_ori, b_bin, b_bin_ori
+
+    def get_articulation_targets(self) -> np.ndarray:
+        """Returns the current commanded DOF position targets from the articulation (6,) float32."""
+        targets = self.sim_env._articulation.get_dof_position_targets()
+        if hasattr(targets, "cpu"):
+            t_np = targets.cpu().numpy()
+        elif hasattr(targets, "numpy"):
+            t_np = targets.numpy()
+        else:
+            t_np = np.asarray(targets)
+        return t_np.flatten()[:6].astype(np.float32)
+
+    def render(self):
+        """Returns visual frame if render_mode is 'rgb_array'."""
+        if self.render_mode == "rgb_array":
+            obs = self._get_obs()
+            return obs.get("overhead_rgb")
+        return None
+
+    def close(self):
+        """Cleanup handler."""
+        pass
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Test SO-101 Gymnasium Environment Standalone")
+    parser.add_argument("--headless", action="store_true", default=True, help="Run headless or GUI")
+    parser.add_argument("--test-steps", type=int, default=20, help="Number of steps to test")
+    cli_args, _ = parser.parse_known_args()
+
+    print("\n--- Initializing SimulationApp for Gym Test ---")
+    from isaacsim import SimulationApp
+    sim_app = SimulationApp({"headless": cli_args.headless})
+
+    print("\n--- Instantiating SO101LegoPickPlaceGymEnv ---")
+    env = SO101LegoPickPlaceGymEnv(simulation_app=sim_app, decimation=2)
+
+    print(f"Action Space:      {env.action_space}")
+    print(f"Observation Space: {env.observation_space}")
+
+    # 1. Test Reset
+    print("\n--- Testing env.reset() ---")
+    obs, info = env.reset()
+    print(f"Reset returned:")
+    print(f"  - Overhead RGB: shape={obs['overhead_rgb'].shape}, dtype={obs['overhead_rgb'].dtype}")
+    print(f"  - Wrist RGB:    shape={obs['wrist_rgb'].shape}, dtype={obs['wrist_rgb'].dtype}")
+    print(f"  - Joints:       shape={obs['joint_positions'].shape}, values={np.round(obs['joint_positions'], 3)}")
+    print(f"  - Info:         {info}")
+
+    assert obs["overhead_rgb"].shape == (224, 224, 3)
+    assert obs["wrist_rgb"].shape == (224, 224, 3)
+    assert obs["joint_positions"].shape == (6,)
+    assert obs["joint_velocities"].shape == (6,)
+
+    # 2. Test Step with hold-position action
+    print(f"\n--- Testing env.step() for {cli_args.test_steps} steps ---")
+    hold_action = obs["joint_positions"]  # Command current joint angles to hold steady
+
+    for s in range(cli_args.test_steps):
+        obs, reward, terminated, truncated, step_info = env.step(hold_action)
+        if s % 5 == 0 or s == cli_args.test_steps - 1:
+            print(f"  Step {step_info['step']:2d} | Reward: {reward:.1f} | Terminated: {terminated} | Truncated: {truncated}")
+
+    print("\n[SUCCESS] SO101LegoPickPlaceGymEnv passed all Gymnasium interface tests!")
+
+    env.close()
+    sim_app.close()

@@ -101,6 +101,8 @@ class SO101PickPlaceController:
         self._episode_id: int = 0
         self._grasp_lift_target: np.ndarray | None = None
         self._grasp_q_target: np.ndarray | None = None
+        self._current_arm_target: np.ndarray = np.array([0.0, -0.3491, 0.6981, 1.5708, 0.0], dtype=np.float32)
+        self._gripper_target: float = self._OPEN_POS
 
     @property
     def episode_id(self) -> int:
@@ -161,10 +163,6 @@ class SO101PickPlaceController:
             tool_frame=self._TOOL_FRAME_NAME,
         )
 
-        cfg = self._controller.get_rmp_flow_config()
-        # Scale cspace_target_rmp metric scalar to allow natural task-space reaching
-        cfg.set_param("cspace_target_rmp/metric_scalar", 1.0)
-
         # Set initial gripper target to open (+100 degrees)
         self._set_gripper(self._OPEN_POS)
 
@@ -195,7 +193,8 @@ class SO101PickPlaceController:
         }
         self._grasp_lift_target = None
         self._grasp_q_target = None
-        self._set_gripper(self._OPEN_POS)
+        self._current_arm_target = np.array([0.0, -0.3491, 0.6981, 1.5708, 0.0], dtype=np.float32)
+        self._gripper_target = self._OPEN_POS
 
     def compute_gripper_pos_ori_for_grasp(
         self,
@@ -279,10 +278,7 @@ class SO101PickPlaceController:
         )
 
     def _set_gripper(self, pos: float) -> None:
-        if self._finger_idx is not None:
-            self._articulation.set_dof_position_targets(
-                wp.array([pos], dtype=wp.float32), dof_indices=[self._finger_idx]
-            )
+        self._gripper_target = float(pos)
 
     def get_arm_positions(self) -> np.ndarray:
         """Returns the current positions of the 5 arm DOFs as a 1D numpy array."""
@@ -313,7 +309,7 @@ class SO101PickPlaceController:
         Phase INITIAL_POSITION (1):
         Pitches the gripper down [0, 0, 0, 1.5708, 0].
         """
-        target_joints = np.array([0.0, 0.0, 0.0, 1.5708, 0.0], dtype=np.float32)
+        target_joints = np.array([0.0, -0.3491, 0.6981, 1.5708, 0.0], dtype=np.float32)
 
         if self._step == 0:
             print(f"\n==================== [Episode {self._episode_id} | Phase: {self._phase.name}] ====================")
@@ -321,10 +317,7 @@ class SO101PickPlaceController:
             print(f"  Gripper Jaw State:        FULL OPEN (+100.0 deg)")
             print(f"========================================================================================\n")
 
-        self._articulation.set_dof_position_targets(
-            wp.array(target_joints, dtype=wp.float32),
-            dof_indices=[0, 1, 2, 3, 4],
-        )
+        self._current_arm_target = target_joints
 
         self._t += self._PHYSICS_DT
         self._step += 1
@@ -346,7 +339,7 @@ class SO101PickPlaceController:
         Phase MOVE_ON_TOP_OF_BRICK (2):
         Moves the gripper directly on top of the brick with height, oriented downward.
         """
-        high_z_offset = 0.25  # meters above the brick
+        high_z_offset = 0.05 # meters above the brick
         target_pos = np.array([brick_pos[0], brick_pos[1], brick_pos[2] + high_z_offset], dtype=np.float32)
 
         rot_down = R.from_euler("y", np.pi)  # 180 deg pitch points gripper straight down (-Z)
@@ -368,11 +361,8 @@ class SO101PickPlaceController:
         desired = self._controller.forward(self._estimated_state(), self._current_setpoint, self._t)
         des_pos = None
         if desired is not None and desired.joints.positions is not None:
-            des_pos = np.asarray(desired.joints.positions)
-            self._articulation.set_dof_position_targets(
-                positions=desired.joints.positions,
-                dof_indices=desired.joints.position_indices,
-            )
+            des_pos = np.asarray(desired.joints.positions).flatten()[:5]
+            self._current_arm_target = des_pos.astype(np.float32)
 
         self._t += self._PHYSICS_DT
         self._step += 1
@@ -412,11 +402,8 @@ class SO101PickPlaceController:
         desired = self._controller.forward(self._estimated_state(), self._current_setpoint, self._t)
         des_pos = None
         if desired is not None and desired.joints.positions is not None:
-            des_pos = np.asarray(desired.joints.positions)
-            self._articulation.set_dof_position_targets(
-                positions=desired.joints.positions,
-                dof_indices=desired.joints.position_indices,
-            )
+            des_pos = np.asarray(desired.joints.positions).flatten()[:5]
+            self._current_arm_target = des_pos.astype(np.float32)
 
         self._t += self._PHYSICS_DT
         self._step += 1
@@ -460,11 +447,8 @@ class SO101PickPlaceController:
         desired = self._controller.forward(self._estimated_state(), self._current_setpoint, self._t)
         des_pos = None
         if desired is not None and desired.joints.positions is not None:
-            des_pos = np.asarray(desired.joints.positions)
-            self._articulation.set_dof_position_targets(
-                positions=desired.joints.positions,
-                dof_indices=desired.joints.position_indices,
-            )
+            des_pos = np.asarray(desired.joints.positions).flatten()[:5]
+            self._current_arm_target = des_pos.astype(np.float32)
 
         self._t += self._PHYSICS_DT
         self._step += 1
@@ -540,10 +524,7 @@ class SO101PickPlaceController:
         if self._current_setpoint is not None:
             desired = self._controller.forward(self._estimated_state(), self._current_setpoint, self._t)
             if desired is not None and desired.joints.positions is not None:
-                self._articulation.set_dof_position_targets(
-                    positions=desired.joints.positions,
-                    dof_indices=desired.joints.position_indices,
-                )
+                self._current_arm_target = np.asarray(desired.joints.positions).flatten()[:5].astype(np.float32)
 
         self._t += self._PHYSICS_DT
         self._step += 1
@@ -599,11 +580,8 @@ class SO101PickPlaceController:
         desired = self._controller.forward(self._estimated_state(), self._current_setpoint, self._t)
         des_pos = None
         if desired is not None and desired.joints.positions is not None:
-            des_pos = np.asarray(desired.joints.positions)
-            self._articulation.set_dof_position_targets(
-                positions=desired.joints.positions,
-                dof_indices=desired.joints.position_indices,
-            )
+            des_pos = np.asarray(desired.joints.positions).flatten()[:5]
+            self._current_arm_target = des_pos.astype(np.float32)
 
         self._t += self._PHYSICS_DT
         self._step += 1
@@ -654,7 +632,7 @@ class SO101PickPlaceController:
         Phase RETRACT_HOME (9):
         Retracts the robot arm back to its default home posture [0, 0, 0, 0, 0] in joint space.
         """
-        home_joints = np.array([0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
+        home_joints = np.array([0.0, -0.3491, 0.6981, 1.5708, 0.0], dtype=np.float32)
 
         if self._step == 0:
             print(f"==================== [Episode {self._episode_id} | Phase: {self._phase.name}] ====================")
@@ -662,10 +640,7 @@ class SO101PickPlaceController:
             print(f"  Gripper State:     OPEN (+100.0 deg)")
             print(f"========================================================================================\n")
 
-        self._articulation.set_dof_position_targets(
-            wp.array(home_joints, dtype=wp.float32),
-            dof_indices=[0, 1, 2, 3, 4],
-        )
+        self._current_arm_target = home_joints
 
         self._t += self._PHYSICS_DT
         self._step += 1
@@ -683,9 +658,17 @@ class SO101PickPlaceController:
         elif self._step % 10 == 0 and not self.is_phase_converged(PickPlacePhase.RETRACT_HOME):
             print(f"  [Episode {self._episode_id} | {self._phase.name} Step {self._step:2d}] Retracting home... Joint error: {joint_err:.3f} rad | Arm: {np.round(curr_arm, 2)}")
 
-    def step(self, brick_pos: np.ndarray, brick_ori: np.ndarray, bin_pos: np.ndarray | None = None) -> None:
+    def step(self, brick_pos: np.ndarray, brick_ori: np.ndarray, bin_pos: np.ndarray | None = None) -> np.ndarray:
+        """
+        Executes one controller cycle and returns the 6-DoF target joint positions.
+        Does NOT directly apply targets to the articulation, allowing external callers
+        to decide when and whether to apply them.
+
+        Returns:
+            np.ndarray: Commanded joint target positions [pan, lift, elbow, w_flex, w_roll, gripper] (6,) in radians.
+        """
         if not self._is_initialized:
-            return
+            return np.zeros(6, dtype=np.float32)
 
         # Keep gripper fully open during Initial Position, Move On Top, Orient To Brick Pos, Lower Downward To Grasp, Drop, and Retract phases
         if self._phase in (
@@ -716,4 +699,13 @@ class SO101PickPlaceController:
             self._step_drop()
         elif self._phase == PickPlacePhase.RETRACT_HOME:
             self._step_retract_home()
+
+        action = np.zeros(6, dtype=np.float32)
+        action[:5] = self._current_arm_target
+        action[5] = self._gripper_target
+        return action
+
+    def get_action(self, brick_pos: np.ndarray, brick_ori: np.ndarray, bin_pos: np.ndarray | None = None) -> np.ndarray:
+        """Alias for step(brick_pos, brick_ori, bin_pos)."""
+        return self.step(brick_pos, brick_ori, bin_pos)
 

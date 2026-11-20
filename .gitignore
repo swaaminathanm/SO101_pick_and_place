@@ -8,4 +8,10 @@ camera_previews/
 *.mp4
 dataset/
 lerobot_dataset/
+notes/
+eval_plots/
+outputs/
+.hydra/
+checkpoints/
+*.pt
 

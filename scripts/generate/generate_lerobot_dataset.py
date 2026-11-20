@@ -1,6 +1,6 @@
 """
 Generate Demonstration Dataset in Hugging Face LeRobot v2.0 Parquet Format
-for SO-101 Pick-and-Place task in Isaac Sim.
+for SO-101 Pick-and-Place task in Isaac Sim using SO101LegoPickPlaceGymEnv.
 
 Dataset Structure Created:
   <output_dir>/
@@ -32,9 +32,21 @@ parser = argparse.ArgumentParser(description="SO-101 LeRobot Demonstration Datas
 parser.add_argument("--headless", action="store_true", default=True, help="Run simulation headlessly")
 parser.add_argument("--worker-id", type=int, default=0, help="Worker ID for parallel collection")
 parser.add_argument("--num-episodes", type=int, default=10, help="Number of successful episodes to collect")
-parser.add_argument("--max-steps", type=int, default=800, help="Max physics steps per episode")
-parser.add_argument("--record-interval", type=int, default=2, help="Subsample rate (2 = 30Hz from 60Hz physics)")
+parser.add_argument("--max-steps", type=int, default=400, help="Max control steps per episode (default: 400 = ~13.3s at 30Hz)")
+parser.add_argument("--record-interval", type=int, default=2, help="Subsample rate / decimation (2 = 30Hz from 60Hz physics)")
 parser.add_argument("--output-dir", type=str, default="./lerobot_dataset", help="Output directory for this worker")
+
+# Granular domain randomization flags
+parser.add_argument("--brick-rot", type=str, default="full", choices=["none", "yaw", "full"],
+                    help="Brick rotation mode: none (fixed flat studs-up), yaw (planar 0-360 deg), full (all 6 faces)")
+parser.add_argument("--randomize-color", action="store_true", default=True, help="Randomize brick albedo color (default: True)")
+parser.add_argument("--no-randomize-color", dest="randomize_color", action="store_false", help="Keep fixed single brick color")
+parser.add_argument("--randomize-bin", action="store_true", default=True, help="Randomize bin position and yaw (default: True)")
+parser.add_argument("--no-randomize-bin", dest="randomize_bin", action="store_false", help="Keep fixed bin pose")
+parser.add_argument("--randomize-lighting", action="store_true", default=True, help="Randomize domestic tabletop lighting (default: True)")
+parser.add_argument("--no-randomize-lighting", dest="randomize_lighting", action="store_false", help="Keep fixed ceiling light")
+parser.add_argument("--randomize-brick-pos", "--randomize-pos", dest="randomize_brick_pos", action="store_true", default=True, help="Randomize brick tabletop position (default: True)")
+parser.add_argument("--no-randomize-brick-pos", "--no-randomize-pos", dest="randomize_brick_pos", action="store_false", help="Keep fixed brick tabletop position")
 args, _ = parser.parse_known_args()
 
 # Initialize Isaac Sim SimulationApp
@@ -44,32 +56,15 @@ simulation_app = SimulationApp({"headless": args.headless})
 
 # Ensure project root is in sys.path
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(CURRENT_DIR) if "scripts" in CURRENT_DIR else CURRENT_DIR
+PROJECT_ROOT = os.path.dirname(os.path.dirname(CURRENT_DIR))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-import isaacsim.core.experimental.utils.app as app_utils
-from isaacsim.core.simulation_manager import SimulationManager
-from envs import LegoBrickPickPlaceEnv
-from envs.constants import (
-    ROBOT_PRIM_PATH,
-    RED_BRICK_PRIM_PATH,
-    BLUE_BRICK_PRIM_PATH,
-    BIN_PRIM_PATH,
-    WALLS_PRIM_PATH,
-    WALL_BACK_PRIM_PATH,
-    WALL_RIGHT_PRIM_PATH,
-    WALL_FRONT_PRIM_PATH,
-    WALL_CEILING_PRIM_PATH,
-)
-from motion import SO101WorldInterface, SO101PickPlaceController
-from randomisation import (
-    LegoBrickRandomisation,
-    BinRandomisation,
-    TabletopLightingRandomisation,
-)
+from envs import SO101LegoPickPlaceGymEnv
+from envs.constants import ROBOT_PRIM_PATH
+from motion import SO101PickPlaceController
 
 
 def write_video(frames: list[np.ndarray], output_mp4_path: str, fps: int = 30):
@@ -109,64 +104,33 @@ def main():
     print(f"  Output Directory:          {os.path.abspath(args.output_dir)}")
     print(f"=======================================================\n")
 
-    # Physics rate is 60Hz
-    SIM_DT = 1.0 / 60.0
-    SimulationManager.setup_simulation(dt=SIM_DT, device="cuda")
+    # Recording rate: 60Hz physics / record_interval (default 2 -> 30 FPS)
+    FPS = int(60 / args.record_interval)
 
-    # Recording rate: 60Hz / record_interval (default 2 -> 30 FPS)
-    FPS = int(1.0 / (SIM_DT * args.record_interval))
-
-    # Initialize cuMotion World Interface
-    world_interface = SO101WorldInterface(
-        robot_prim_path=ROBOT_PRIM_PATH,
-        exclude_prim_paths=[
-            ROBOT_PRIM_PATH,
-            RED_BRICK_PRIM_PATH,
-            BLUE_BRICK_PRIM_PATH,
-            WALLS_PRIM_PATH,
-            WALL_BACK_PRIM_PATH,
-            WALL_RIGHT_PRIM_PATH,
-            WALL_FRONT_PRIM_PATH,
-            WALL_CEILING_PRIM_PATH,
-        ],
-        search_box_min=[-10.0, -10.0, -10.0],
-        search_box_max=[10.0, 10.0, 10.0],
-        safety_margin=0.01,
-    )
-
-    # Domain randomizers
-    brick_randomizer = LegoBrickRandomisation(brick_prim_path=RED_BRICK_PRIM_PATH)
-    bin_randomizer = BinRandomisation(bin_prim_path=BIN_PRIM_PATH)
-    lighting_randomizer = TabletopLightingRandomisation()
-    randomizers = [brick_randomizer, bin_randomizer, lighting_randomizer]
-
-    # Environment setup
-    env = LegoBrickPickPlaceEnv(
+    # 1. Instantiate Clean Gymnasium Environment with granular randomizations
+    env = SO101LegoPickPlaceGymEnv(
         simulation_app=simulation_app,
-        world_interface=world_interface,
-        enable_cameras=True,
-        randomizers=randomizers,
+        img_size=None,  # Keep native 720p (1280x720) resolution for video encoding
+        decimation=args.record_interval,
+        max_episode_steps=args.max_steps,
+        randomize=True,
+        brick_rot=args.brick_rot,
+        randomize_color=args.randomize_color,
+        randomize_bin=args.randomize_bin,
+        randomize_lighting=args.randomize_lighting,
+        randomize_brick_pos=args.randomize_brick_pos,
     )
-    env.setup_scene()
 
-    app_utils.play()
-    simulation_app.update()
-    env.initialize_after_play()
-
-    # Warm up camera render textures so annotators have valid frames from step 1
-    for _ in range(6):
-        simulation_app.update()
-        env.get_observations()
-
-    # Controller setup
+    # 2. Setup cuMotion Pick-and-Place Expert Controller
     controller = SO101PickPlaceController(
-        articulation=env._articulation,
-        world_interface=world_interface,
+        articulation=env.articulation,
+        world_interface=env.world_interface,
         robot_prim_path=ROBOT_PRIM_PATH,
-        half_width=getattr(env, "half_width", None),
+        half_width=getattr(env.sim_env, "half_width", None),
         gripper_max_effort=0.5,
     )
     controller.initialize()
+    controller._PHYSICS_DT = (1.0 / 60.0) * env.decimation
 
     # Output directory layout
     data_dir = os.path.join(args.output_dir, "data", "chunk-000")
@@ -194,14 +158,17 @@ def main():
 
     global_frame_index = 0
     successful_episodes = 0
+    attempt_idx = 0
     episodes_meta = []
-
 
     try:
         while successful_episodes < args.num_episodes and simulation_app.is_running():
-            print(f"\n[Worker {args.worker_id}] >>> Starting Episode {successful_episodes + 1}/{args.num_episodes}...")
-            env.reset_domain()
-            controller.reset(episode_id=successful_episodes)
+            ep_idx = successful_episodes
+            current_seed = worker_seed + attempt_idx
+            attempt_idx += 1
+            print(f"\n[Worker {args.worker_id}] >>> Starting Episode {ep_idx + 1}/{args.num_episodes} (Attempt {attempt_idx})...")
+            obs, info = env.reset(seed=current_seed)
+            controller.reset(episode_id=ep_idx)
 
             ep_overhead_frames = []
             ep_wrist_frames = []
@@ -214,66 +181,49 @@ def main():
             is_success = False
 
             while simulation_app.is_running() and step < args.max_steps:
-                simulation_app.update()
+                # 1. Fetch live object poses
+                b_pos, b_ori, b_bin, b_bin_ori = env.get_object_poses()
 
-                if not (app_utils.is_playing() and SimulationManager.is_simulating()):
-                    continue
+                # 2. Step expert controller to compute commanded targets
+                action = controller.step(b_pos, b_ori, b_bin)
 
+                # 3. Synchronized recording of state, velocity, action, and camera frames
+                q_pos = obs["joint_positions"].flatten().tolist()
+                q_vel = obs["joint_velocities"].flatten().tolist()
+                act = np.asarray(action, dtype=np.float32).flatten()[:6].tolist()
+
+                ep_states.append(q_pos)
+                ep_vels.append(q_vel)
+                ep_actions.append(act)
+                ep_timestamps.append(float(len(ep_timestamps) * (1.0 / FPS)))
+                ep_overhead_frames.append(obs["overhead_rgb"][:, :, :3])
+                ep_wrist_frames.append(obs["wrist_rgb"][:, :, :3])
+
+                # 4. Step environment with the commanded action
+                next_obs, reward, terminated, truncated, step_info = env.step(action)
+                obs = next_obs
                 step += 1
-                world_interface.sync()
 
-                # Live poses
-                b_pos_raw, b_ori_raw = env.lego_prims[0].get_world_poses()
-                bin_pos_raw, bin_ori_raw = env.bin_prim.get_world_poses()
-                b_pos = b_pos_raw.numpy()[0] if hasattr(b_pos_raw, "numpy") else np.asarray(b_pos_raw)[0]
-                b_ori = b_ori_raw.numpy()[0] if hasattr(b_ori_raw, "numpy") else np.asarray(b_ori_raw)[0]
-                b_bin = bin_pos_raw.numpy()[0] if hasattr(bin_pos_raw, "numpy") else np.asarray(bin_pos_raw)[0]
-                b_bin_ori = bin_ori_raw.numpy()[0] if hasattr(bin_ori_raw, "numpy") else np.asarray(bin_ori_raw)[0]
-
-                # Step controller
-                controller.step(b_pos, b_ori, b_bin)
-
-                # Downsampled recording
-                if step % args.record_interval == 0:
-                    obs = env.get_observations()
-                    joint_pos = obs.get("joint_positions")
-                    joint_vel = obs.get("joint_velocities")
-                    ov_rgb = obs.get("overhead_rgb")
-                    wr_rgb = obs.get("wrist_rgb")
-
-                    # Only record when robot state AND both cameras produced valid frames
-                    if joint_pos is None or ov_rgb is None or wr_rgb is None:
-                        continue
-
-                    # Commanded targets
-                    target_joints = env._articulation.get_dof_position_targets()
-                    if target_joints is None:
-                        target_joints = joint_pos
-
-                    t_pos = target_joints.numpy() if hasattr(target_joints, "numpy") else np.asarray(target_joints)
-                    q_pos = joint_pos.flatten().tolist()
-                    q_vel = joint_vel.flatten().tolist() if joint_vel is not None else [0.0] * len(q_pos)
-                    act = t_pos.flatten().tolist()
-
-                    # Append all synchronized modalities together
-                    ep_states.append(q_pos)
-                    ep_vels.append(q_vel)
-                    ep_actions.append(act)
-                    ep_timestamps.append(float(len(ep_timestamps) * (1.0 / FPS)))
-                    ep_overhead_frames.append(ov_rgb[:, :, :3])
-                    ep_wrist_frames.append(wr_rgb[:, :, :3])
-
-                # Check task completion
-                is_in_bin = env.is_brick_in_bin(brick_pos=b_pos, bin_pos=b_bin, bin_ori=b_bin_ori)
+                # 5. Check task completion: brick inside bin AND arm retracted home
+                is_in_bin = env.is_brick_in_bin()
                 arm_home = controller.is_phase_converged(controller.phase.RETRACT_HOME)
 
                 if is_in_bin and arm_home:
                     is_success = True
                     break
 
-            # Filter: Only keep successful episodes
+            # Filter: Only keep successful episodes that are not J2/J3 outliers
             if is_success and len(ep_states) > 10:
-                ep_idx = successful_episodes
+                act_arr = np.array(ep_actions)
+                closed = np.where(act_arr[:, 5] < 0.5)[0]
+                g_frame = int(closed[0]) if len(closed) > 0 else min(100, len(act_arr) - 1)
+                min_elbow_reach = float(np.min(act_arr[:g_frame, 2]))
+                
+                # Reject any episode where the elbow dipped below -0.10 rad (-5.7°)
+                if min_elbow_reach < -0.10:
+                    print(f"[Worker {args.worker_id}] [DISCARDED OUTLIER] Elbow dipped to {np.rad2deg(min_elbow_reach):.1f}° during reach. Retrying...")
+                    continue
+
                 ep_length = len(ep_states)
 
                 timestamps = np.array(ep_timestamps, dtype=np.float32)
@@ -333,6 +283,7 @@ def main():
                 for meta in episodes_meta:
                     f.write(json.dumps(meta) + "\n")
 
+            H, W = ep_overhead_frames[0].shape[:2]
             info = {
                 "codebase_version": "v2.0",
                 "robot_type": "so101",
@@ -358,12 +309,12 @@ def main():
                     },
                     "observation.images.overhead": {
                         "dtype": "video",
-                        "shape": [720, 1280, 3],
+                        "shape": [H, W, 3],
                         "names": ["height", "width", "channels"],
                     },
                     "observation.images.wrist": {
                         "dtype": "video",
-                        "shape": [720, 1280, 3],
+                        "shape": [H, W, 3],
                         "names": ["height", "width", "channels"],
                     },
                 },
@@ -373,6 +324,7 @@ def main():
 
             print(f"\n[Worker {args.worker_id}] Finished! Total Successful Episodes: {successful_episodes}")
 
+        env.close()
         simulation_app.close()
 
 
