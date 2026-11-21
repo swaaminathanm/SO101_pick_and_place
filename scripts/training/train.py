@@ -42,6 +42,8 @@ def parse_args():
     parser.add_argument("--pretrained-backbone", action="store_true", default=True, help="Use pretrained ImageNet ResNet-18 weights")
     parser.add_argument("--no-pretrained-backbone", dest="pretrained_backbone", action="store_false", help="Train ResNet-18 from scratch")
     parser.add_argument("--checkpoint", "--resume-checkpoint", dest="resume_checkpoint", type=str, default=None, help="Path to checkpoint (.pt) to resume/fine-tune from")
+    parser.add_argument("--val-ratio", type=float, default=0.05, help="Fraction of episodes to reserve for validation (default: 0.05)")
+    parser.add_argument("--split-seed", type=int, default=42, help="Random seed for train/val split (default: 42)")
     parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu", help="Device to use")
     return parser.parse_known_args()[0]
 
@@ -61,7 +63,7 @@ def main():
     print("========================================================\n")
 
     # -----------------------------------------------------------------
-    # 1. Dataset Train/Val Split
+    # 1. Dataset Train/Val Split (Stratified by grid cell if metadata available)
     # -----------------------------------------------------------------
     # We find how many parquet files exist in the dataset
     parquet_pattern = os.path.join(PROJECT_ROOT, args.dataset_dir, "data", "chunk-*", "*.parquet")
@@ -71,12 +73,54 @@ def main():
     if total_episodes == 0:
         raise FileNotFoundError(f"No episodes found at {parquet_pattern}")
 
-    # Automatically reserve 1% of episodes for validation (minimum 1 episode)
-    val_count = max(1, int(round(total_episodes * 0.05)))
-    train_indices = list(range(total_episodes - val_count))
-    val_indices = list(range(total_episodes - val_count, total_episodes))
+    # Inspect meta/episodes.jsonl for cell stratification info
+    meta_path = os.path.join(PROJECT_ROOT, args.dataset_dir, "meta", "episodes.jsonl")
+    cell_to_episodes = {}
+    if os.path.exists(meta_path):
+        try:
+            with open(meta_path, "r") as f:
+                for line in f:
+                    if line.strip():
+                        rec = json.loads(line)
+                        ep_idx = rec.get("episode_index")
+                        cell_idx = rec.get("cell_idx")
+                        if ep_idx is not None and cell_idx is not None and ep_idx < total_episodes:
+                            cell_to_episodes.setdefault(cell_idx, []).append(ep_idx)
+        except Exception as e:
+            print(f"[Warning] Could not parse metadata for stratification: {e}")
 
-    print(f"[Split] Total: {total_episodes} episodes | Train: {len(train_indices)} eps | Val: {len(val_indices)} eps")
+    rng = np.random.RandomState(args.split_seed)
+
+    if cell_to_episodes:
+        train_indices = []
+        val_indices = []
+        print(f"[Stratified Split] Partitioning {total_episodes} episodes across {len(cell_to_episodes)} grid cells (val_ratio={args.val_ratio}):")
+        for c in sorted(cell_to_episodes.keys()):
+            eps = list(cell_to_episodes[c])
+            rng.shuffle(eps)
+            # Allocate val count per cell (reserve at least 1 if cell has multiple episodes and val_ratio > 0)
+            c_val_count = max(1, int(round(len(eps) * args.val_ratio))) if len(eps) > 3 else (1 if len(eps) > 1 and args.val_ratio > 0.1 else 0)
+            c_val = eps[:c_val_count]
+            c_train = eps[c_val_count:]
+            val_indices.extend(c_val)
+            train_indices.extend(c_train)
+            print(f"  - Cell {c:02d}: {len(c_train)} train, {len(c_val)} val (Total: {len(eps)})")
+
+        train_indices = sorted(train_indices)
+        val_indices = sorted(val_indices)
+    else:
+        # Fallback to random shuffled split across all episodes
+        all_indices = list(range(total_episodes))
+        rng.shuffle(all_indices)
+        val_count = max(1, int(round(total_episodes * args.val_ratio)))
+        val_indices = sorted(all_indices[:val_count])
+        train_indices = sorted(all_indices[val_count:])
+
+    # Guarantee at least 1 episode in val if total_episodes > 1
+    if not val_indices and total_episodes > 1:
+        val_indices = [train_indices.pop()]
+
+    print(f"[Split] Total: {total_episodes} episodes | Train: {len(train_indices)} eps | Val: {len(val_indices)} eps (seed={args.split_seed})")
 
     # Load Train Dataset (computes normalization stats)
     train_dataset = SO101LeRobotDataset(

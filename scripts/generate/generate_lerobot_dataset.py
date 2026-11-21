@@ -48,6 +48,8 @@ parser.add_argument("--no-randomize-lighting", dest="randomize_lighting", action
 parser.add_argument("--randomize-brick-pos", "--randomize-pos", dest="randomize_brick_pos", action="store_true", default=True, help="Randomize brick tabletop position (default: True)")
 parser.add_argument("--no-randomize-brick-pos", "--no-randomize-pos", dest="randomize_brick_pos", action="store_false", help="Keep fixed brick tabletop position")
 parser.add_argument("--stratify-pos", action="store_true", default=False, help="Enable cell-based grid stratification for brick position (default: False)")
+parser.add_argument("--target-cells", "--cells", type=int, nargs="+", default=None,
+                    help="Specific grid cell indices to collect data for (e.g. --target-cells 6, or --target-cells 6 7)")
 parser.add_argument("--grid-cells-x", type=int, default=3, help="Grid cells along X axis (default: 3)")
 parser.add_argument("--grid-cells-y", type=int, default=3, help="Grid cells along Y axis (default: 3)")
 parser.add_argument("--debug-draw", action="store_true", default=False, help="Enable viewport debug draw lines (default: False)")
@@ -122,9 +124,9 @@ def main():
         randomize_color=args.randomize_color,
         randomize_bin=args.randomize_bin,
         randomize_lighting=args.randomize_lighting,
-        randomize_brick_pos=args.randomize_brick_pos,
+        randomize_brick_pos=args.randomize_brick_pos or (args.target_cells is not None),
         debug_draw=args.debug_draw,
-        stratify_brick_pos=args.stratify_pos,
+        stratify_brick_pos=args.stratify_pos or (args.target_cells is not None),
         grid_cells_x=args.grid_cells_x,
         grid_cells_y=args.grid_cells_y,
     )
@@ -169,11 +171,17 @@ def main():
     attempt_idx = 0
     episodes_meta = []
 
-    if args.stratify_pos:
+    if args.stratify_pos or args.target_cells is not None:
         total_cells = args.grid_cells_x * args.grid_cells_y
-        cell_schedule = [i % total_cells for i in range(args.num_episodes)]
-        cell_success_counts = {c: 0 for c in range(total_cells)}
-        print(f"  [Worker {args.worker_id}] Cell Stratification: Enabled ({args.grid_cells_x}x{args.grid_cells_y} = {total_cells} cells)")
+        if args.target_cells:
+            target_cell_list = [int(c) % total_cells for c in args.target_cells]
+            cell_schedule = [target_cell_list[i % len(target_cell_list)] for i in range(args.num_episodes)]
+            cell_success_counts = {c: 0 for c in target_cell_list}
+            print(f"  [Worker {args.worker_id}] Targeted Cell Collection: Enabled for cells {target_cell_list}")
+        else:
+            cell_schedule = [i % total_cells for i in range(args.num_episodes)]
+            cell_success_counts = {c: 0 for c in range(total_cells)}
+            print(f"  [Worker {args.worker_id}] Cell Stratification: Enabled ({args.grid_cells_x}x{args.grid_cells_y} = {total_cells} cells)")
     else:
         cell_schedule = None
         cell_success_counts = None
@@ -184,7 +192,7 @@ def main():
             current_seed = worker_seed + attempt_idx
             attempt_idx += 1
 
-            if args.stratify_pos:
+            if cell_schedule is not None:
                 target_cell = cell_schedule[successful_episodes]
                 reset_options = {"episode_id": ep_idx, "cell_idx": target_cell}
             else:
@@ -240,18 +248,8 @@ def main():
                     is_success = True
                     break
 
-            # Filter: Only keep successful episodes that are not J2/J3 outliers
+            # Filter: Only keep successful episodes
             if is_success and len(ep_states) > 10:
-                act_arr = np.array(ep_actions)
-                closed = np.where(act_arr[:, 5] < 0.5)[0]
-                g_frame = int(closed[0]) if len(closed) > 0 else min(100, len(act_arr) - 1)
-                min_elbow_reach = float(np.min(act_arr[:g_frame, 2]))
-                
-                # Reject any episode where the elbow dipped below -0.10 rad (-5.7°)
-                if min_elbow_reach < -0.10:
-                    print(f"[Worker {args.worker_id}] [DISCARDED OUTLIER] Elbow dipped to {np.rad2deg(min_elbow_reach):.1f}° during reach. Retrying...")
-                    continue
-
                 ep_length = len(ep_states)
 
                 timestamps = np.array(ep_timestamps, dtype=np.float32)
@@ -308,8 +306,8 @@ def main():
 
                 global_frame_index += ep_length
                 successful_episodes += 1
-                if args.stratify_pos and active_cell is not None:
-                    cell_success_counts[active_cell] += 1
+                if cell_schedule is not None and active_cell is not None:
+                    cell_success_counts[active_cell] = cell_success_counts.get(active_cell, 0) + 1
                     print(f"  [Worker {args.worker_id}] [SUCCESS] Episode {ep_idx:06d} saved ({ep_length} frames) | Cell {active_cell}: {cell_success_counts[active_cell]} eps -> {parquet_path}")
                 else:
                     print(f"  [Worker {args.worker_id}] [SUCCESS] Episode {ep_idx:06d} saved ({ep_length} frames) -> {parquet_path}")

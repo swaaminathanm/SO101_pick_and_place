@@ -44,6 +44,8 @@ parser.add_argument(
 )
 parser.add_argument("--brick-rot", type=str, default="full", choices=["none", "yaw", "full"],
                     help="Brick rotation mode: none, yaw, or full (default: full)")
+parser.add_argument("--no-brick-rot", "--no-rot", dest="brick_rot", action="store_const", const="none",
+                    help="Disable brick rotation (studs-up flat, equivalent to --brick-rot none)")
 parser.add_argument("--randomize-color", action="store_true", default=True, help="Randomize brick color (default: True)")
 parser.add_argument("--no-randomize-color", dest="randomize_color", action="store_false", help="Keep fixed brick color")
 parser.add_argument("--randomize-bin", action="store_true", default=True, help="Randomize bin pose (default: True)")
@@ -52,6 +54,11 @@ parser.add_argument("--randomize-lighting", action="store_true", default=True, h
 parser.add_argument("--no-randomize-lighting", dest="randomize_lighting", action="store_false", help="Keep fixed lighting")
 parser.add_argument("--randomize-brick-pos", "--randomize-pos", "--rand-pos", "--rand-brick-pos", dest="randomize_brick_pos", action="store_true", default=True, help="Randomize brick tabletop position (default: True)")
 parser.add_argument("--no-randomize-brick-pos", "--no-randomize-pos", "--no-rand-pos", "--no-rand-brick-pos", dest="randomize_brick_pos", action="store_false", help="Keep fixed brick tabletop position")
+parser.add_argument("--stratified-eval", action="store_true", default=False, help="Run stratified evaluation across all grid cells")
+parser.add_argument("--eval-trials-per-cell", type=int, default=3, help="Number of evaluation trials per grid cell (default: 3)")
+parser.add_argument("--grid-cells-x", type=int, default=3, help="Grid cells along X axis (default: 3)")
+parser.add_argument("--grid-cells-y", type=int, default=3, help="Grid cells along Y axis (default: 3)")
+parser.add_argument("--debug-draw", action="store_true", default=False, help="Enable viewport debug draw lines (default: False)")
 
 # Execution Modes (2 flags)
 mode_group = parser.add_mutually_exclusive_group()
@@ -314,6 +321,131 @@ def plot_observation_inputs(
     return filepath
 
 
+def plot_spatial_heatmap(
+    cell_stats: dict,
+    grid_cells_x: int,
+    grid_cells_y: int,
+    output_dir: str = "eval_plots",
+    mode: str = "shadow_controller",
+) -> str:
+    """
+    Plots a 2D spatial evaluation heatmap across tabletop grid cells:
+      - Left: Success Rate (%) heatmap
+      - Right: Gripper 3D Position Error (cm) heatmap
+    Grid layout displays Far (top) to Near (bottom) to match the physical tabletop reach axis.
+    """
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    if not os.path.isabs(output_dir):
+        output_dir = os.path.join(PROJECT_ROOT, output_dir)
+    os.makedirs(output_dir, exist_ok=True)
+
+    nx = grid_cells_x
+    ny = grid_cells_y
+
+    success_matrix = np.zeros((nx, ny), dtype=np.float32)
+    ee_matrix = np.zeros((nx, ny), dtype=np.float32)
+    trials_matrix = np.zeros((nx, ny), dtype=np.int32)
+    succ_matrix = np.zeros((nx, ny), dtype=np.int32)
+
+    for cell_idx, data in cell_stats.items():
+        i = cell_idx // ny  # 0=Near, 1=Mid, 2=Far
+        j = cell_idx % ny   # 0=Left, 1=Center, 2=Right
+        t = data["trials"]
+        s = data["successes"]
+        rate = (s / t * 100.0) if t > 0 else 0.0
+        ee = float(np.mean(data["ee_errs"])) if len(data["ee_errs"]) > 0 else 0.0
+
+        # Flip row index so that Far (i=nx-1) is at the top of the plot (row 0), Near (i=0) is at the bottom
+        row_display = (nx - 1) - i
+        col_display = j
+
+        success_matrix[row_display, col_display] = rate
+        ee_matrix[row_display, col_display] = ee
+        trials_matrix[row_display, col_display] = t
+        succ_matrix[row_display, col_display] = s
+
+    # Row and Column labels
+    row_labels = ["Far\n(X=0.27m)", "Mid\n(X=0.245m)", "Near\n(X=0.22m)"] if nx == 3 else [f"Row {nx-1-r}" for r in range(nx)]
+    col_labels = ["Left (Y=-0.11m)", "Center (Y=-0.065m)", "Right (Y=-0.02m)"] if ny == 3 else [f"Col {c}" for c in range(ny)]
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 6), dpi=150)
+    fig.patch.set_facecolor("#fafafa")
+
+    now = datetime.datetime.now()
+    dt_title = now.strftime("%Y-%m-%d %H:%M:%S")
+    dt_filename = now.strftime("%Y%m%d_%H%M%S")
+
+    fig.suptitle(
+        f"SO-101 Stratified Spatial Evaluation Heatmap\nMode: {mode.replace('_', ' ').upper()} | {dt_title}",
+        fontsize=13,
+        fontweight="bold",
+        y=0.98,
+    )
+
+    # Subplot 1: Success Rate Heatmap
+    im1 = ax1.imshow(success_matrix, cmap="RdYlGn", vmin=0, vmax=100, aspect="auto")
+    ax1.set_title("Success Rate (%)", fontsize=11, fontweight="bold")
+    ax1.set_xticks(range(ny))
+    ax1.set_xticklabels(col_labels, fontsize=9.5)
+    ax1.set_yticks(range(nx))
+    ax1.set_yticklabels(row_labels, fontsize=9.5)
+    cbar1 = fig.colorbar(im1, ax=ax1, fraction=0.046, pad=0.04)
+    cbar1.set_label("Success Rate (%)", fontsize=9)
+
+    for r in range(nx):
+        for c in range(ny):
+            rate = success_matrix[r, c]
+            succ = succ_matrix[r, c]
+            trials = trials_matrix[r, c]
+            orig_i = (nx - 1) - r
+            cell_k = orig_i * ny + c
+            text_color = "black" if (35.0 <= rate <= 80.0) else "white"
+            ax1.text(
+                c, r,
+                f"Cell {cell_k}\n{rate:.1f}%\n({succ}/{trials})",
+                ha="center", va="center",
+                fontsize=10, fontweight="bold",
+                color=text_color,
+            )
+
+    # Subplot 2: Gripper 3D Error Heatmap
+    max_ee = float(np.max(ee_matrix)) if np.max(ee_matrix) > 0 else 1.0
+    im2 = ax2.imshow(ee_matrix, cmap="YlOrRd", aspect="auto")
+    ax2.set_title("Gripper 3D Position Error (cm)", fontsize=11, fontweight="bold")
+    ax2.set_xticks(range(ny))
+    ax2.set_xticklabels(col_labels, fontsize=9.5)
+    ax2.set_yticks(range(nx))
+    ax2.set_yticklabels(row_labels, fontsize=9.5)
+    cbar2 = fig.colorbar(im2, ax=ax2, fraction=0.046, pad=0.04)
+    cbar2.set_label("Mean EE Error (cm)", fontsize=9)
+
+    for r in range(nx):
+        for c in range(ny):
+            ee = ee_matrix[r, c]
+            orig_i = (nx - 1) - r
+            cell_k = orig_i * ny + c
+            text_color = "black" if ee < 0.6 * max_ee else "white"
+            ax2.text(
+                c, r,
+                f"Cell {cell_k}\n{ee:.2f} cm",
+                ha="center", va="center",
+                fontsize=10, fontweight="bold",
+                color=text_color,
+            )
+
+    plt.tight_layout()
+    filename = f"spatial_heatmap_{mode}_{dt_filename}.png"
+    filepath = os.path.join(output_dir, filename)
+    plt.savefig(filepath, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+    print(f"\n  [Heatmap Saved] Spatial evaluation heatmap saved to: {filepath}")
+    return filepath
+
+
 def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -335,12 +467,16 @@ def main():
         img_size=(224, 224),
         decimation=2,  # 60 Hz physics / 2 = 30 Hz control loop
         max_episode_steps=args.max_steps,
-        randomize=args.randomize,
+        randomize=args.randomize or args.stratified_eval,
         brick_rot=args.brick_rot,
         randomize_color=args.randomize_color,
         randomize_bin=args.randomize_bin,
         randomize_lighting=args.randomize_lighting,
-        randomize_brick_pos=args.randomize_brick_pos,
+        randomize_brick_pos=args.randomize_brick_pos or args.stratified_eval,
+        debug_draw=args.debug_draw,
+        stratify_brick_pos=args.stratified_eval,
+        grid_cells_x=args.grid_cells_x,
+        grid_cells_y=args.grid_cells_y,
     )
 
     # 2. Always Load ACT Policy, Processor, and Ensembler
@@ -395,6 +531,27 @@ def main():
     success_count = 0
     all_episodes_mae = []
 
+    total_cells = args.grid_cells_x * args.grid_cells_y
+    if args.stratified_eval:
+        eval_schedule = []
+        for c in range(total_cells):
+            for t in range(1, args.eval_trials_per_cell + 1):
+                eval_schedule.append((c, t))
+        total_eval_episodes = len(eval_schedule)
+    else:
+        total_eval_episodes = args.episodes
+        eval_schedule = [(None, ep) for ep in range(1, total_eval_episodes + 1)]
+
+    cell_stats = {
+        c: {
+            "trials": 0,
+            "successes": 0,
+            "maes": [],
+            "ee_errs": [],
+        }
+        for c in range(total_cells)
+    }
+
     print("\n" + "=" * 70)
     print("      SO-101 Pick-and-Place Gymnasium Evaluation")
     print(f"  Execution Mode:     {mode_desc}")
@@ -402,19 +559,39 @@ def main():
     print(f"  Shadow Agent:       {shadow_agent.upper()}")
     print(f"  Checkpoint:         {checkpoint_path}")
     print(f"  Temporal Ensemble:  {args.temporal_ensemble} (m = {args.decay_rate}, K = {args.chunk_size})")
-    print(f"  Episodes:           {args.episodes}")
+    print(f"  Total Episodes:     {total_eval_episodes}")
+    if args.stratified_eval:
+        print(f"  Stratified Eval:    True ({args.grid_cells_x}x{args.grid_cells_y}={total_cells} cells, {args.eval_trials_per_cell} trials/cell)")
     print(f"  Max Steps/Episode:  {args.max_steps} ({args.max_steps / 30.0:.1f} seconds)")
     print(f"  Control Rate:       30 Hz")
     print("=" * 70 + "\n")
 
-    for ep in range(1, args.episodes + 1):
+    for ep, (target_cell, trial_num) in enumerate(eval_schedule, start=1):
         if not simulation_app.is_running():
             break
 
-        print(f"\n>>> Starting Episode {ep}/{args.episodes} [{mode_desc}]...")
-        obs, info = env.reset()
+        reset_options = {"episode_id": ep}
+        if target_cell is not None:
+            reset_options["cell_idx"] = target_cell
+
+        obs, info = env.reset(options=reset_options)
+        active_cell = info.get("cell_idx", target_cell)
         ensembler.reset()
         controller.reset(episode_id=ep)
+
+        brick_rand = getattr(env.sim_env, "brick_randomizer", None)
+        if brick_rand is None and hasattr(env, "randomizers"):
+            from randomisation import LegoBrickRandomisation
+            brick_rand = next((r for r in env.randomizers if isinstance(r, LegoBrickRandomisation)), None)
+
+        cell_str = ""
+        if active_cell is not None and brick_rand is not None:
+            c_label = brick_rand.get_cell_label(active_cell)
+            cell_str = f" | {c_label} (Trial {trial_num}/{args.eval_trials_per_cell})"
+        elif active_cell is not None:
+            cell_str = f" | Cell {active_cell} (Trial {trial_num}/{args.eval_trials_per_cell})"
+
+        print(f"\n>>> Starting Episode {ep}/{total_eval_episodes} [{mode_desc}]{cell_str}...")
 
         done = False
         step = 0
@@ -502,6 +679,11 @@ def main():
         if not terminated:
             print(f"  >>> Episode {ep} ended without placement (steps: {step}).")
 
+        if active_cell is not None and active_cell in cell_stats:
+            cell_stats[active_cell]["trials"] += 1
+            if terminated:
+                cell_stats[active_cell]["successes"] += 1
+
         if len(ep_maes) > 0:
             ep_mean_mae = float(np.mean(ep_maes))
             all_episodes_mae.append(ep_mean_mae)
@@ -509,6 +691,10 @@ def main():
             if not hasattr(main, "all_episodes_ee_err"):
                 main.all_episodes_ee_err = []
             main.all_episodes_ee_err.append(ep_mean_ee_err)
+
+            if active_cell is not None and active_cell in cell_stats:
+                cell_stats[active_cell]["maes"].append(ep_mean_mae)
+                cell_stats[active_cell]["ee_errs"].append(ep_mean_ee_err)
 
             steps_arr = np.array(ep_steps)
             ee_arr = np.array(ep_ee_errors_cm)
@@ -553,11 +739,11 @@ def main():
                 )
 
     # Evaluation Summary
-    success_rate = 100.0 * success_count / max(1, args.episodes)
+    success_rate = 100.0 * success_count / max(1, total_eval_episodes)
     print("\n" + "=" * 70)
     print("  EVALUATION SUMMARY")
     print(f"  Execution Mode:    {mode_desc}")
-    print(f"  Total Episodes:    {args.episodes}")
+    print(f"  Total Episodes:    {total_eval_episodes}")
     print(f"  Successes:         {success_count}")
     print(f"  Success Rate:      {success_rate:.1f}%")
     if len(all_episodes_mae) > 0:
@@ -567,6 +753,69 @@ def main():
         overall_ee = float(np.mean(main.all_episodes_ee_err))
         print(f"  Overall Gripper 3D Error:  {overall_ee:.2f} cm ({overall_ee * 10:.1f} mm)")
     print("=" * 70 + "\n")
+
+    if args.stratified_eval:
+        print("=" * 70)
+        print("  STRATIFIED EVALUATION SUMMARY BY CELL")
+        print("=" * 70)
+        print(f"  {'Cell':4s} | {'Region Label':22s} | {'Success Rate':16s} | {'Joint MAE':10s} | {'EE Error':9s}")
+        print("  -----+------------------------+------------------+------------+---------")
+
+        nx = args.grid_cells_x
+        ny = args.grid_cells_y
+
+        brick_rand = getattr(env.sim_env, "brick_randomizer", None)
+        if brick_rand is None and hasattr(env, "randomizers"):
+            from randomisation import LegoBrickRandomisation
+            brick_rand = next((r for r in env.randomizers if isinstance(r, LegoBrickRandomisation)), None)
+
+        for c_idx in range(total_cells):
+            c_data = cell_stats[c_idx]
+            t = c_data["trials"]
+            s = c_data["successes"]
+            s_rate = (100.0 * s / t) if t > 0 else 0.0
+            c_label = brick_rand.get_cell_label(c_idx) if brick_rand else f"Cell {c_idx}"
+            mae_deg_str = f"{np.degrees(np.mean(c_data['maes'])):.2f}°" if len(c_data["maes"]) > 0 else "N/A"
+            ee_cm_str = f"{np.mean(c_data['ee_errs']):.2f} cm" if len(c_data["ee_errs"]) > 0 else "N/A"
+            print(f"  {c_idx:02d}   | {c_label:22s} | {s_rate:5.1f}% ({s}/{t})      | {mae_deg_str:>10s} | {ee_cm_str:>9s}")
+
+        print("  -----+------------------------+------------------+------------+---------")
+
+        # ASCII Spatial Grid
+        row_names = ["Far", "Mid", "Near"] if nx == 3 else [f"R{nx-1-r}" for r in range(nx)]
+        col_names = ["Left", "Center", "Right"] if ny == 3 else [f"C{c}" for c in range(ny)]
+
+        print("\n  SPATIAL SUCCESS RATE HEATMAP (Top=Far, Bottom=Near, Left->Right):")
+        divider_len = 16 + 21 * ny
+        print("  +" + "-" * (divider_len - 3) + "+")
+        for r_disp in range(nx):
+            i = (nx - 1) - r_disp  # Row index: nx-1 (Far) down to 0 (Near)
+            r_label = row_names[r_disp] if r_disp < len(row_names) else f"Row {i}"
+            row_str = f"  | {r_label:6s} |"
+            for j in range(ny):
+                c_idx = i * ny + j
+                c_data = cell_stats[c_idx]
+                t = c_data["trials"]
+                s = c_data["successes"]
+                rate = (100.0 * s / t) if t > 0 else 0.0
+                row_str += f" [k={c_idx}] {rate:5.1f}% ({s}/{t}) |"
+            print(row_str)
+        print("  +" + "-" * (divider_len - 3) + "+")
+        col_header = "  |        |"
+        for j in range(ny):
+            c_label = col_names[j] if j < len(col_names) else f"Col {j}"
+            col_header += f" {c_label:^17s} |"
+        print(col_header)
+        print("  +" + "-" * (divider_len - 3) + "+\n")
+
+        # Generate and save matplotlib heatmap plot
+        plot_spatial_heatmap(
+            cell_stats=cell_stats,
+            grid_cells_x=nx,
+            grid_cells_y=ny,
+            output_dir=args.plot_dir,
+            mode=mode,
+        )
 
     env.close()
     simulation_app.close()

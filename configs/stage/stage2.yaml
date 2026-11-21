@@ -13,3 +13,4 @@ stage:
     stratify_pos: true          # Cell-based grid stratification
     grid_cells_x: 3             # 3 rows along X (Near, Mid, Far)
     grid_cells_y: 3             # 3 columns along Y (Left, Center, Right)
+    target_cells: null          # Optional list of targeted cell indices (e.g. [6] for Far-Left)
