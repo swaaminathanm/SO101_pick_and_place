@@ -37,7 +37,6 @@ from envs.constants import (
     WALL_RIGHT_PRIM_PATH,
     WALL_FRONT_PRIM_PATH,
     WALL_CEILING_PRIM_PATH,
-    DEBUG_DRAW,
 )
 from motion import SO101WorldInterface, SO101PickPlaceController
 from randomisation import LegoBrickRandomisation

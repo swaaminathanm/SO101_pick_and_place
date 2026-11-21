@@ -9,7 +9,6 @@ import gymnasium as gym
 from gymnasium import spaces
 from typing import Dict, Any, Tuple, Optional
 import cv2
-from envs.constants import DEBUG_DRAW
 
 # Ensure project root is in sys.path
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -46,7 +45,7 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         randomize_lighting: bool = True,
         randomize_brick_pos: bool = True,
         enable_cameras: bool = True,
-        debug_draw: bool = DEBUG_DRAW,
+        debug_draw: bool = False,
         stratify_brick_pos: bool = False,
         grid_cells_x: int = 3,
         grid_cells_y: int = 3,

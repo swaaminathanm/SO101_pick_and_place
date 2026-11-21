@@ -13,7 +13,6 @@ import isaacsim.core.experimental.utils.stage as stage_utils
 from envs.constants import (
     RED_BRICK_PRIM_PATH,
     WORKSPACE_HEIGHT,
-    DEBUG_DRAW,
     LEGO_BRICK_HALF_EXTENTS,
     LEGO_BRICK_HALF_HEIGHT,
 )
@@ -63,7 +62,7 @@ class LegoBrickRandomisation:
         color_min: Tuple[float, float, float] = (0.0, 0.0, 0.0),
         color_max: Tuple[float, float, float] = (1.0, 1.0, 1.0),
         shader_prim_path: Optional[str] = None,
-        debug_draw: bool = DEBUG_DRAW,
+        debug_draw: bool = False,
         stratify: bool = False,
         grid_cells_x: int = 3,
         grid_cells_y: int = 3,

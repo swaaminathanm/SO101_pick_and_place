@@ -13,7 +13,6 @@ import isaacsim.core.experimental.utils.stage as stage_utils
 from envs.constants import (
     BIN_PRIM_PATH,
     WORKSPACE_HEIGHT,
-    DEBUG_DRAW,
     BIN_HALF_EXTENTS,
     BIN_HALF_LENGTH,
     BIN_HALF_WIDTH,
@@ -45,7 +44,7 @@ class BinRandomisation:
         z_rot_range: Tuple[float, float] = DEFAULT_BIN_Z_ROT_RANGE,
         table_z: float = WORKSPACE_HEIGHT + 0.001,
         half_extents: Optional[np.ndarray] = None,
-        debug_draw: bool = DEBUG_DRAW,
+        debug_draw: bool = False,
     ):
         self.bin_prim_path = bin_prim_path
         self.rigid_prim = rigid_prim

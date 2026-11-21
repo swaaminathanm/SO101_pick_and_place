@@ -1,0 +1,15 @@
+# @package _global_
+stage:
+  name: "stage_2_pos_stratified_180ep"
+  episodes: 180                 # 180 episodes total (divisible by 9 cells = 20 eps/cell)
+  workers: 4
+  record_interval: 2
+  randomization:
+    brick_rot: "none"           # Fixed flat studs-up (0 deg pitch/roll/yaw)
+    randomize_color: false      # Fixed red brick
+    randomize_bin: false        # Fixed bin pose
+    randomize_lighting: false   # Fixed ceiling lighting
+    randomize_brick_pos: true   # Enable position randomization
+    stratify_pos: true          # Cell-based grid stratification
+    grid_cells_x: 3             # 3 rows along X (Near, Mid, Far)
+    grid_cells_y: 3             # 3 columns along Y (Left, Center, Right)

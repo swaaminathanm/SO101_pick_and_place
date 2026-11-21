@@ -47,6 +47,10 @@ parser.add_argument("--randomize-lighting", action="store_true", default=True, h
 parser.add_argument("--no-randomize-lighting", dest="randomize_lighting", action="store_false", help="Keep fixed ceiling light")
 parser.add_argument("--randomize-brick-pos", "--randomize-pos", dest="randomize_brick_pos", action="store_true", default=True, help="Randomize brick tabletop position (default: True)")
 parser.add_argument("--no-randomize-brick-pos", "--no-randomize-pos", dest="randomize_brick_pos", action="store_false", help="Keep fixed brick tabletop position")
+parser.add_argument("--stratify-pos", action="store_true", default=False, help="Enable cell-based grid stratification for brick position (default: False)")
+parser.add_argument("--grid-cells-x", type=int, default=3, help="Grid cells along X axis (default: 3)")
+parser.add_argument("--grid-cells-y", type=int, default=3, help="Grid cells along Y axis (default: 3)")
+parser.add_argument("--debug-draw", action="store_true", default=False, help="Enable viewport debug draw lines (default: False)")
 args, _ = parser.parse_known_args()
 
 # Initialize Isaac Sim SimulationApp
@@ -119,6 +123,10 @@ def main():
         randomize_bin=args.randomize_bin,
         randomize_lighting=args.randomize_lighting,
         randomize_brick_pos=args.randomize_brick_pos,
+        debug_draw=args.debug_draw,
+        stratify_brick_pos=args.stratify_pos,
+        grid_cells_x=args.grid_cells_x,
+        grid_cells_y=args.grid_cells_y,
     )
 
     # 2. Setup cuMotion Pick-and-Place Expert Controller
@@ -161,14 +169,34 @@ def main():
     attempt_idx = 0
     episodes_meta = []
 
+    if args.stratify_pos:
+        total_cells = args.grid_cells_x * args.grid_cells_y
+        cell_schedule = [i % total_cells for i in range(args.num_episodes)]
+        cell_success_counts = {c: 0 for c in range(total_cells)}
+        print(f"  [Worker {args.worker_id}] Cell Stratification: Enabled ({args.grid_cells_x}x{args.grid_cells_y} = {total_cells} cells)")
+    else:
+        cell_schedule = None
+        cell_success_counts = None
+
     try:
         while successful_episodes < args.num_episodes and simulation_app.is_running():
             ep_idx = successful_episodes
             current_seed = worker_seed + attempt_idx
             attempt_idx += 1
-            print(f"\n[Worker {args.worker_id}] >>> Starting Episode {ep_idx + 1}/{args.num_episodes} (Attempt {attempt_idx})...")
-            obs, info = env.reset(seed=current_seed)
+
+            if args.stratify_pos:
+                target_cell = cell_schedule[successful_episodes]
+                reset_options = {"episode_id": ep_idx, "cell_idx": target_cell}
+            else:
+                target_cell = None
+                reset_options = {"episode_id": ep_idx}
+
+            obs, info = env.reset(seed=current_seed, options=reset_options)
             controller.reset(episode_id=ep_idx)
+
+            active_cell = info.get("cell_idx", target_cell)
+            cell_str = f" [Cell {active_cell}]" if active_cell is not None else ""
+            print(f"\n[Worker {args.worker_id}] >>> Starting Episode {ep_idx + 1}/{args.num_episodes}{cell_str} (Attempt {attempt_idx})...")
 
             ep_overhead_frames = []
             ep_wrist_frames = []
@@ -264,15 +292,27 @@ def main():
                 write_video(ep_wrist_frames, wrist_video_path, fps=FPS)
 
                 # 3. Record Metadata
-                episodes_meta.append({
+                meta_record = {
                     "episode_index": ep_idx,
                     "tasks": ["Pick up the red Lego brick and place it into the bin."],
                     "length": ep_length,
-                })
+                }
+                if active_cell is not None:
+                    meta_record["cell_idx"] = int(active_cell)
+                    from randomisation import LegoBrickRandomisation
+                    brick_rand = next((r for r in env.randomizers if isinstance(r, LegoBrickRandomisation)), None)
+                    if brick_rand:
+                        meta_record["cell_label"] = brick_rand.get_cell_label(active_cell)
+
+                episodes_meta.append(meta_record)
 
                 global_frame_index += ep_length
                 successful_episodes += 1
-                print(f"  [Worker {args.worker_id}] [SUCCESS] Episode {ep_idx:06d} saved ({ep_length} frames) -> {parquet_path}")
+                if args.stratify_pos and active_cell is not None:
+                    cell_success_counts[active_cell] += 1
+                    print(f"  [Worker {args.worker_id}] [SUCCESS] Episode {ep_idx:06d} saved ({ep_length} frames) | Cell {active_cell}: {cell_success_counts[active_cell]} eps -> {parquet_path}")
+                else:
+                    print(f"  [Worker {args.worker_id}] [SUCCESS] Episode {ep_idx:06d} saved ({ep_length} frames) -> {parquet_path}")
             else:
                 print(f"  [Worker {args.worker_id}] [DISCARDED] Task incomplete within step limit. Discarded.")
 
@@ -323,6 +363,12 @@ def main():
                 json.dump(info, f, indent=2)
 
             print(f"\n[Worker {args.worker_id}] Finished! Total Successful Episodes: {successful_episodes}")
+            if args.stratify_pos and cell_success_counts:
+                print(f"=======================================================")
+                print(f"  [Worker {args.worker_id}] Stratified Cell Summary:")
+                for c in range(args.grid_cells_x * args.grid_cells_y):
+                    print(f"    - Cell {c:02d}: {cell_success_counts.get(c, 0)} episodes")
+                print(f"=======================================================\n")
 
         env.close()
         simulation_app.close()

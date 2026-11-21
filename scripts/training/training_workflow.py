@@ -66,6 +66,13 @@ def get_stage_dataset_flags(cfg: DictConfig) -> List[str]:
     flags.append("--randomize-lighting" if rand.randomize_lighting else "--no-randomize-lighting")
     flags.append("--randomize-brick-pos" if rand.randomize_brick_pos else "--no-randomize-brick-pos")
 
+    if getattr(rand, "stratify_pos", False):
+        flags.append("--stratify-pos")
+        if hasattr(rand, "grid_cells_x"):
+            flags.extend(["--grid-cells-x", str(rand.grid_cells_x)])
+        if hasattr(rand, "grid_cells_y"):
+            flags.extend(["--grid-cells-y", str(rand.grid_cells_y)])
+
     return flags
 
 
