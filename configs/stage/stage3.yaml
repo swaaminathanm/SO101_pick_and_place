@@ -1,0 +1,16 @@
+# @package _global_
+stage:
+  name: "stage_3_yaw_stratified_192ep"
+  episodes: 192                 # 192 episodes total: 4 workers x 48 eps (48 / 8 = 6 full 8-octant cycles per worker = 24 eps per octant)
+  workers: 4
+  record_interval: 2
+  randomization:
+    brick_rot: "yaw"            # Planar yaw rotation (0-360 deg)
+    stratify_yaw: true          # Octant-based yaw stratification (8 octants across 360 deg)
+    num_yaw_bins: 8             # 8 octants of 45 deg with intra-bin continuous jitter
+    target_yaw_bins: null       # Optional list of targeted octants (e.g. [2] for perpendicular)
+    randomize_color: false      # Fixed red brick
+    randomize_bin: false        # Fixed bin pose
+    randomize_lighting: false   # Fixed ceiling lighting
+    randomize_brick_pos: true   # Continuous random position
+    stratify_pos: false         # Continuous position across workspace (no grid cells)

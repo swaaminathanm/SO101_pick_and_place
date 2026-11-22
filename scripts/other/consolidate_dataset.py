@@ -243,6 +243,12 @@ def merge_datasets(dataset_specs: List[str], output_dir: str):
                 meta_dict["cell_idx"] = orig_meta["cell_idx"]
             if "cell_label" in orig_meta:
                 meta_dict["cell_label"] = orig_meta["cell_label"]
+            if "yaw_bin" in orig_meta:
+                meta_dict["yaw_bin"] = orig_meta["yaw_bin"]
+            if "yaw_deg" in orig_meta:
+                meta_dict["yaw_deg"] = orig_meta["yaw_deg"]
+            if "yaw_label" in orig_meta:
+                meta_dict["yaw_label"] = orig_meta["yaw_label"]
             merged_episodes_meta.append(meta_dict)
 
             global_frame_idx += ep_len
@@ -416,6 +422,12 @@ def consolidate(output_base: str, keep_worker_dirs: bool = False):
                 meta_dict["cell_idx"] = orig_meta["cell_idx"]
             if "cell_label" in orig_meta:
                 meta_dict["cell_label"] = orig_meta["cell_label"]
+            if "yaw_bin" in orig_meta:
+                meta_dict["yaw_bin"] = orig_meta["yaw_bin"]
+            if "yaw_deg" in orig_meta:
+                meta_dict["yaw_deg"] = orig_meta["yaw_deg"]
+            if "yaw_label" in orig_meta:
+                meta_dict["yaw_label"] = orig_meta["yaw_label"]
             merged_episodes_meta.append(meta_dict)
 
             global_frame_idx += ep_len

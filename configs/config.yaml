@@ -18,7 +18,7 @@ dataset:
 training:
   output_dir: "checkpoints/act_${stage.name}"
   epochs: 60
-  batch_size: 16
+  batch_size: 32
   lr: 1e-4
   chunk_size: 50
   kl_weight: 10.0

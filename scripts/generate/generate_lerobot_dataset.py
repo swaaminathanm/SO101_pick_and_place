@@ -52,6 +52,12 @@ parser.add_argument("--target-cells", "--cells", type=int, nargs="+", default=No
                     help="Specific grid cell indices to collect data for (e.g. --target-cells 6, or --target-cells 6 7)")
 parser.add_argument("--grid-cells-x", type=int, default=3, help="Grid cells along X axis (default: 3)")
 parser.add_argument("--grid-cells-y", type=int, default=3, help="Grid cells along Y axis (default: 3)")
+parser.add_argument("--stratify-yaw", action="store_true", default=False,
+                    help="Enable octant-based stratification for brick tabletop yaw rotation (default: False)")
+parser.add_argument("--num-yaw-bins", type=int, default=8,
+                    help="Number of yaw sectors across 360 degrees (default: 8 octants)")
+parser.add_argument("--target-yaw-bins", "--yaw-bins", type=int, nargs="+", default=None,
+                    help="Specific yaw octant indices to collect data for (e.g. --target-yaw-bins 0 1 2)")
 parser.add_argument("--debug-draw", action="store_true", default=False, help="Enable viewport debug draw lines (default: False)")
 args, _ = parser.parse_known_args()
 
@@ -129,6 +135,8 @@ def main():
         stratify_brick_pos=args.stratify_pos or (args.target_cells is not None),
         grid_cells_x=args.grid_cells_x,
         grid_cells_y=args.grid_cells_y,
+        stratify_yaw=args.stratify_yaw or (args.target_yaw_bins is not None),
+        num_yaw_bins=args.num_yaw_bins,
     )
 
     # 2. Setup cuMotion Pick-and-Place Expert Controller
@@ -186,25 +194,46 @@ def main():
         cell_schedule = None
         cell_success_counts = None
 
+    if args.stratify_yaw or args.target_yaw_bins is not None:
+        num_yaw_bins = args.num_yaw_bins
+        if args.target_yaw_bins:
+            target_yaw_list = [int(b) % num_yaw_bins for b in args.target_yaw_bins]
+            yaw_schedule = [target_yaw_list[i % len(target_yaw_list)] for i in range(args.num_episodes)]
+            yaw_success_counts = {b: 0 for b in target_yaw_list}
+            print(f"  [Worker {args.worker_id}] Targeted Yaw Collection: Enabled for octants {target_yaw_list}")
+        else:
+            yaw_schedule = [i % num_yaw_bins for i in range(args.num_episodes)]
+            yaw_success_counts = {b: 0 for b in range(num_yaw_bins)}
+            print(f"  [Worker {args.worker_id}] Yaw Stratification: Enabled ({num_yaw_bins} octants across 360°)")
+    else:
+        yaw_schedule = None
+        yaw_success_counts = None
+
     try:
         while successful_episodes < args.num_episodes and simulation_app.is_running():
             ep_idx = successful_episodes
             current_seed = worker_seed + attempt_idx
             attempt_idx += 1
 
+            reset_options = {"episode_id": ep_idx}
             if cell_schedule is not None:
-                target_cell = cell_schedule[successful_episodes]
-                reset_options = {"episode_id": ep_idx, "cell_idx": target_cell}
-            else:
-                target_cell = None
-                reset_options = {"episode_id": ep_idx}
+                reset_options["cell_idx"] = cell_schedule[successful_episodes]
+            if yaw_schedule is not None:
+                reset_options["yaw_bin"] = yaw_schedule[successful_episodes]
 
             obs, info = env.reset(seed=current_seed, options=reset_options)
             controller.reset(episode_id=ep_idx)
 
-            active_cell = info.get("cell_idx", target_cell)
+            active_cell = info.get("cell_idx")
+            active_yaw_bin = info.get("yaw_bin")
+            active_yaw_deg = info.get("yaw_deg")
+            active_yaw_label = info.get("yaw_label")
+
             cell_str = f" [Cell {active_cell}]" if active_cell is not None else ""
-            print(f"\n[Worker {args.worker_id}] >>> Starting Episode {ep_idx + 1}/{args.num_episodes}{cell_str} (Attempt {attempt_idx})...")
+            yaw_str = f" [{active_yaw_label}]" if active_yaw_label is not None else (
+                f" [Octant {active_yaw_bin} ({active_yaw_deg:.1f}°)]" if active_yaw_bin is not None else ""
+            )
+            print(f"\n[Worker {args.worker_id}] >>> Starting Episode {ep_idx + 1}/{args.num_episodes}{cell_str}{yaw_str} (Attempt {attempt_idx})...")
 
             ep_overhead_frames = []
             ep_wrist_frames = []
@@ -295,22 +324,36 @@ def main():
                     "tasks": ["Pick up the red Lego brick and place it into the bin."],
                     "length": ep_length,
                 }
+                from randomisation import LegoBrickRandomisation
+                brick_rand = next((r for r in env.randomizers if isinstance(r, LegoBrickRandomisation)), None)
+
                 if active_cell is not None:
                     meta_record["cell_idx"] = int(active_cell)
-                    from randomisation import LegoBrickRandomisation
-                    brick_rand = next((r for r in env.randomizers if isinstance(r, LegoBrickRandomisation)), None)
                     if brick_rand:
                         meta_record["cell_label"] = brick_rand.get_cell_label(active_cell)
+
+                if active_yaw_bin is not None:
+                    meta_record["yaw_bin"] = int(active_yaw_bin)
+                    if active_yaw_deg is not None:
+                        meta_record["yaw_deg"] = float(active_yaw_deg)
+                    if brick_rand:
+                        meta_record["yaw_label"] = brick_rand.get_yaw_bin_label(active_yaw_bin)
 
                 episodes_meta.append(meta_record)
 
                 global_frame_index += ep_length
                 successful_episodes += 1
+
+                log_details = []
                 if cell_schedule is not None and active_cell is not None:
                     cell_success_counts[active_cell] = cell_success_counts.get(active_cell, 0) + 1
-                    print(f"  [Worker {args.worker_id}] [SUCCESS] Episode {ep_idx:06d} saved ({ep_length} frames) | Cell {active_cell}: {cell_success_counts[active_cell]} eps -> {parquet_path}")
-                else:
-                    print(f"  [Worker {args.worker_id}] [SUCCESS] Episode {ep_idx:06d} saved ({ep_length} frames) -> {parquet_path}")
+                    log_details.append(f"Cell {active_cell}: {cell_success_counts[active_cell]} eps")
+                if yaw_schedule is not None and active_yaw_bin is not None:
+                    yaw_success_counts[active_yaw_bin] = yaw_success_counts.get(active_yaw_bin, 0) + 1
+                    log_details.append(f"Octant {active_yaw_bin} ({active_yaw_deg:.1f}°): {yaw_success_counts[active_yaw_bin]} eps")
+
+                details_str = f" | {', '.join(log_details)}" if log_details else ""
+                print(f"  [Worker {args.worker_id}] [SUCCESS] Episode {ep_idx:06d} saved ({ep_length} frames){details_str} -> {parquet_path}")
             else:
                 print(f"  [Worker {args.worker_id}] [DISCARDED] Task incomplete within step limit. Discarded.")
 
@@ -366,6 +409,17 @@ def main():
                 print(f"  [Worker {args.worker_id}] Stratified Cell Summary:")
                 for c in range(args.grid_cells_x * args.grid_cells_y):
                     print(f"    - Cell {c:02d}: {cell_success_counts.get(c, 0)} episodes")
+                print(f"=======================================================\n")
+
+            if (args.stratify_yaw or args.target_yaw_bins is not None) and yaw_success_counts:
+                from randomisation import LegoBrickRandomisation
+                brick_rand = next((r for r in env.randomizers if isinstance(r, LegoBrickRandomisation)), None)
+                print(f"=======================================================")
+                print(f"  [Worker {args.worker_id}] Stratified Yaw Octant Summary:")
+                sorted_bins = sorted(yaw_success_counts.keys())
+                for b in sorted_bins:
+                    label = brick_rand.get_yaw_bin_label(b) if brick_rand else f"Octant {b}"
+                    print(f"    - {label}: {yaw_success_counts.get(b, 0)} episodes")
                 print(f"=======================================================\n")
 
         env.close()

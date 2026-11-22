@@ -73,9 +73,13 @@ def main():
     if total_episodes == 0:
         raise FileNotFoundError(f"No episodes found at {parquet_pattern}")
 
-    # Inspect meta/episodes.jsonl for cell stratification info
+    # Inspect meta/episodes.jsonl for cell or yaw stratification info
     meta_path = os.path.join(PROJECT_ROOT, args.dataset_dir, "meta", "episodes.jsonl")
     cell_to_episodes = {}
+    yaw_to_episodes = {}
+    unstratified_episodes = []
+    seen_episodes = set()
+
     if os.path.exists(meta_path):
         try:
             with open(meta_path, "r") as f:
@@ -83,28 +87,65 @@ def main():
                     if line.strip():
                         rec = json.loads(line)
                         ep_idx = rec.get("episode_index")
-                        cell_idx = rec.get("cell_idx")
-                        if ep_idx is not None and cell_idx is not None and ep_idx < total_episodes:
-                            cell_to_episodes.setdefault(cell_idx, []).append(ep_idx)
+                        if ep_idx is not None and ep_idx < total_episodes:
+                            seen_episodes.add(ep_idx)
+                            if rec.get("cell_idx") is not None:
+                                cell_to_episodes.setdefault(rec["cell_idx"], []).append(ep_idx)
+                            elif rec.get("yaw_bin") is not None:
+                                yaw_to_episodes.setdefault(rec["yaw_bin"], []).append(ep_idx)
+                            else:
+                                unstratified_episodes.append(ep_idx)
         except Exception as e:
             print(f"[Warning] Could not parse metadata for stratification: {e}")
 
-    rng = np.random.RandomState(args.split_seed)
+    # Catch any episodes in files that weren't in metadata
+    for ep in range(total_episodes):
+        if ep not in seen_episodes:
+            unstratified_episodes.append(ep)
 
-    if cell_to_episodes:
-        train_indices = []
-        val_indices = []
-        print(f"[Stratified Split] Partitioning {total_episodes} episodes across {len(cell_to_episodes)} grid cells (val_ratio={args.val_ratio}):")
-        for c in sorted(cell_to_episodes.keys()):
-            eps = list(cell_to_episodes[c])
+    rng = np.random.RandomState(args.split_seed)
+    train_indices = []
+    val_indices = []
+
+    has_stratification = bool(cell_to_episodes or yaw_to_episodes)
+    if has_stratification:
+        print(f"[Stratified Split] Partitioning {total_episodes} episodes across metadata strata (val_ratio={args.val_ratio}):")
+        
+        # 1. Stratify by position cells (e.g. Stage 2 episodes)
+        if cell_to_episodes:
+            cell_total = sum(len(v) for v in cell_to_episodes.values())
+            print(f"  --- Position Cell Strata ({cell_total} eps across {len(cell_to_episodes)} cells) ---")
+            for c in sorted(cell_to_episodes.keys()):
+                eps = list(cell_to_episodes[c])
+                rng.shuffle(eps)
+                c_val_count = max(1, int(round(len(eps) * args.val_ratio))) if len(eps) > 3 and args.val_ratio > 0 else 0
+                c_val = eps[:c_val_count]
+                c_train = eps[c_val_count:]
+                val_indices.extend(c_val)
+                train_indices.extend(c_train)
+                print(f"    - Cell {c:02d}: {len(c_train)} train, {len(c_val)} val (Total: {len(eps)})")
+
+        # 2. Stratify by yaw octants (e.g. Stage 3 episodes)
+        if yaw_to_episodes:
+            yaw_total = sum(len(v) for v in yaw_to_episodes.values())
+            print(f"  --- Yaw Octant Strata ({yaw_total} eps across {len(yaw_to_episodes)} octants) ---")
+            for y in sorted(yaw_to_episodes.keys()):
+                eps = list(yaw_to_episodes[y])
+                rng.shuffle(eps)
+                y_val_count = max(1, int(round(len(eps) * args.val_ratio))) if len(eps) > 3 and args.val_ratio > 0 else 0
+                y_val = eps[:y_val_count]
+                y_train = eps[y_val_count:]
+                val_indices.extend(y_val)
+                train_indices.extend(y_train)
+                print(f"    - Octant {y}: {len(y_train)} train, {len(y_val)} val (Total: {len(eps)})")
+
+        # 3. Handle unstratified episodes if any
+        if unstratified_episodes:
+            eps = list(unstratified_episodes)
             rng.shuffle(eps)
-            # Allocate val count per cell (reserve at least 1 if cell has multiple episodes and val_ratio > 0)
-            c_val_count = max(1, int(round(len(eps) * args.val_ratio))) if len(eps) > 3 else (1 if len(eps) > 1 and args.val_ratio > 0.1 else 0)
-            c_val = eps[:c_val_count]
-            c_train = eps[c_val_count:]
-            val_indices.extend(c_val)
-            train_indices.extend(c_train)
-            print(f"  - Cell {c:02d}: {len(c_train)} train, {len(c_val)} val (Total: {len(eps)})")
+            u_val_count = max(1, int(round(len(eps) * args.val_ratio))) if args.val_ratio > 0 else 0
+            val_indices.extend(eps[:u_val_count])
+            train_indices.extend(eps[u_val_count:])
 
         train_indices = sorted(train_indices)
         val_indices = sorted(val_indices)
@@ -172,8 +213,10 @@ def main():
         if os.path.exists(resume_path):
             ckpt = torch.load(resume_path, map_location=device)
             policy.load_state_dict(ckpt["model_state_dict"])
-            best_val_loss = ckpt.get("val_loss", float("inf"))
-            print(f"[Resume] Successfully loaded model weights from: {resume_path} (Previous Val Loss: {best_val_loss:.4f})")
+            prev_val_loss = ckpt.get("val_loss", None)
+            loss_str = f" (Previous Stage Val Loss: {prev_val_loss:.4f})" if prev_val_loss is not None else ""
+            print(f"[Resume] Successfully loaded model weights from: {resume_path}{loss_str}")
+            print(f"[Resume] Resetting validation baseline for new dataset stage (best_val_loss = inf).")
         else:
             print(f"[Warning] Resume checkpoint {resume_path} not found! Training from scratch.")
 
@@ -184,6 +227,7 @@ def main():
     # 3. Training Loop
     # -----------------------------------------------------------------
     best_checkpoint_path = os.path.join(args.output_dir, "best_policy.pt")
+    last_checkpoint_path = os.path.join(args.output_dir, "last_policy.pt")
 
     for epoch in range(1, args.epochs + 1):
         epoch_start = time.time()
@@ -249,6 +293,16 @@ def main():
               f"Train Loss: {avg_train_total:.4f} (L1: {avg_train_l1:.4f}, KL: {avg_train_kl:.4f}) | "
               f"Val Loss: {avg_val_total:.4f} (Val L1: {avg_val_l1:.4f})")
 
+        # Always save latest checkpoint as safety safeguard
+        torch.save({
+            "epoch": epoch,
+            "model_state_dict": policy.state_dict(),
+            "optimizer_state_dict": optimizer.state_dict(),
+            "val_loss": avg_val_total,
+            "val_l1": avg_val_l1,
+            "stats": train_dataset.stats,
+        }, last_checkpoint_path)
+
         # Save Best Policy based on Validation Loss
         if avg_val_total < best_val_loss:
             best_val_loss = avg_val_total
@@ -265,7 +319,8 @@ def main():
     print("\n========================================================")
     print("                 Training Complete!                     ")
     print(f"  Best Val Loss: {best_val_loss:.4f}")
-    print(f"  Saved Model:   {best_checkpoint_path}")
+    print(f"  Best Model:    {best_checkpoint_path}")
+    print(f"  Last Model:    {last_checkpoint_path}")
     print(f"  Saved Stats:   {stats_path}")
     print("========================================================\n")
 

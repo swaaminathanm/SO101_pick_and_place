@@ -77,6 +77,15 @@ def get_stage_dataset_flags(cfg: DictConfig) -> List[str]:
             flags.append("--target-cells")
             flags.extend([str(c) for c in cells])
 
+    if getattr(rand, "stratify_yaw", False) or (hasattr(rand, "target_yaw_bins") and rand.target_yaw_bins is not None):
+        flags.append("--stratify-yaw")
+        if hasattr(rand, "num_yaw_bins"):
+            flags.extend(["--num-yaw-bins", str(rand.num_yaw_bins)])
+        if hasattr(rand, "target_yaw_bins") and rand.target_yaw_bins is not None:
+            bins = list(rand.target_yaw_bins) if not isinstance(rand.target_yaw_bins, (int, str)) else [rand.target_yaw_bins]
+            flags.append("--target-yaw-bins")
+            flags.extend([str(b) for b in bins])
+
     return flags
 
 

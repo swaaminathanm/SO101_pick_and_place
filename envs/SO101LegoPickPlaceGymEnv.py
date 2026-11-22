@@ -49,6 +49,8 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         stratify_brick_pos: bool = False,
         grid_cells_x: int = 3,
         grid_cells_y: int = 3,
+        stratify_yaw: bool = False,
+        num_yaw_bins: int = 8,
     ):
         super().__init__()
         self.simulation_app = simulation_app
@@ -67,6 +69,8 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         self.stratify_brick_pos = stratify_brick_pos
         self.grid_cells_x = grid_cells_x
         self.grid_cells_y = grid_cells_y
+        self.stratify_yaw = stratify_yaw
+        self.num_yaw_bins = num_yaw_bins
 
         self._current_step = 0
         self._episode_count = 0
@@ -173,6 +177,8 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
                 stratify=self.stratify_brick_pos,
                 grid_cells_x=self.grid_cells_x,
                 grid_cells_y=self.grid_cells_y,
+                stratify_yaw=self.stratify_yaw,
+                num_yaw_bins=self.num_yaw_bins,
             )
             self.randomizers.append(brick_rand)
 
@@ -288,9 +294,10 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
 
         episode_id = options.get("episode_id", self._episode_count) if options else self._episode_count
         cell_idx = options.get("cell_idx", None) if options else None
+        yaw_bin = options.get("yaw_bin", None) if options else None
 
         # Domain randomization (brick position, bin position, light intensity, arm home pose)
-        self.sim_env.reset_domain(episode_id=episode_id, cell_idx=cell_idx)
+        self.sim_env.reset_domain(episode_id=episode_id, cell_idx=cell_idx, yaw_bin=yaw_bin)
 
         # Step physics a few frames to let objects settle on the tabletop
         for _ in range(10):
@@ -303,12 +310,18 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         from randomisation import LegoBrickRandomisation
         brick_rand = next((r for r in self.randomizers if isinstance(r, LegoBrickRandomisation)), None)
         active_cell = getattr(brick_rand, "last_cell_idx", None) if brick_rand else None
+        active_yaw_bin = getattr(brick_rand, "last_yaw_bin", None) if brick_rand else None
+        active_yaw_deg = getattr(brick_rand, "last_yaw_deg", None) if brick_rand else None
+        active_yaw_label = brick_rand.get_yaw_bin_label(active_yaw_bin) if (brick_rand and active_yaw_bin is not None) else None
 
         info = {
             "is_success": False,
             "episode": self._episode_count,
             "step": self._current_step,
             "cell_idx": active_cell,
+            "yaw_bin": active_yaw_bin,
+            "yaw_deg": active_yaw_deg,
+            "yaw_label": active_yaw_label,
         }
         return obs, info
 

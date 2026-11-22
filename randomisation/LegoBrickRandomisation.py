@@ -66,6 +66,8 @@ class LegoBrickRandomisation:
         stratify: bool = False,
         grid_cells_x: int = 3,
         grid_cells_y: int = 3,
+        stratify_yaw: bool = False,
+        num_yaw_bins: int = 8,
     ):
         self.brick_prim_path = brick_prim_path
         self.rigid_prim = rigid_prim
@@ -92,13 +94,20 @@ class LegoBrickRandomisation:
         self.shader_prim_path = shader_prim_path
         self.debug_draw = debug_draw
 
-        # Cell-based grid stratification
+        # Cell-based grid stratification for position
         self.stratify = stratify
         self.grid_cells_x = max(1, int(grid_cells_x))
         self.grid_cells_y = max(1, int(grid_cells_y))
         self.total_cells = self.grid_cells_x * self.grid_cells_y
         self._current_cell_idx = 0
         self.last_cell_idx: Optional[int] = None
+
+        # Octant-based stratification for tabletop yaw rotation
+        self.stratify_yaw = stratify_yaw
+        self.num_yaw_bins = max(1, int(num_yaw_bins))
+        self._current_yaw_bin = 0
+        self.last_yaw_bin: Optional[int] = None
+        self.last_yaw_deg: Optional[float] = None
 
         # Centroid planar bounds match pos bounds directly:
         self._center_min = self.pos_min
@@ -152,6 +161,29 @@ class LegoBrickRandomisation:
         r_name = row_names[i] if i < len(row_names) else f"Row{i}"
         c_name = col_names[j] if j < len(col_names) else f"Col{j}"
         return f"{r_name}-{c_name} (Cell {idx})"
+
+    def get_yaw_bin_bounds(self, yaw_bin: int) -> Tuple[float, float]:
+        """Returns (yaw_min, yaw_max) in degrees for the given yaw_bin."""
+        k = int(yaw_bin) % self.num_yaw_bins
+        bin_width = 360.0 / float(self.num_yaw_bins)
+        return float(k * bin_width), float((k + 1) * bin_width)
+
+    def get_yaw_bin_label(self, yaw_bin: int) -> str:
+        """Returns human-readable semantic label for yaw_bin (e.g. 'Octant 1 (45°-90° | Diagonal-NE)')."""
+        k = int(yaw_bin) % self.num_yaw_bins
+        y_min, y_max = self.get_yaw_bin_bounds(k)
+        octant_names = [
+            "East-Aligned",
+            "Diagonal-NE",
+            "North-Perp",
+            "Diagonal-NW",
+            "West-Aligned",
+            "Diagonal-SW",
+            "South-Perp",
+            "Diagonal-SE",
+        ]
+        semantic = octant_names[k] if (self.num_yaw_bins == 8 and k < len(octant_names)) else f"Bin{k}"
+        return f"Octant {k} ({y_min:.0f}°- {y_max:.0f}° | {semantic})"
 
     def _resolve_shader_path(self) -> None:
         """Finds the OmniPBR Shader prim containing inputs:diffuse_color_constant."""
@@ -211,11 +243,15 @@ class LegoBrickRandomisation:
                     return (float(c[0]), float(c[1]), float(c[2]))
         return self.last_color
 
-    def step(self, cell_idx: Optional[int] = None) -> None:
+    def step(
+        self,
+        cell_idx: Optional[int] = None,
+        yaw_bin: Optional[int] = None,
+    ) -> None:
         """
         Performs domain randomization using direct math and prim updates:
         1. Samples planar position (X, Y) within [pos_min, pos_max] or stratified cell.
-        2. Samples pitch (resting faces: 0, 90, 180, 270 deg) and yaw (0-360 deg).
+        2. Samples pitch (resting faces: 0, 90, 180, 270 deg) and yaw (0-360 deg or stratified octants).
         3. Computes dynamic resting elevation (Z = table_z + half_h) flush on table.
         4. Updates PhysX simulation buffer directly and resets velocities to zero.
         5. Updates USD stage transform attributes (xformOp:translate, xformOp:orient).
@@ -257,7 +293,22 @@ class LegoBrickRandomisation:
         # 2. Sample orientation using pitch Y resting faces and tabletop yaw Z
         roll_x = float(np.random.choice(self.x_rot_choices))
         pitch_y = float(np.random.choice(self.y_rot_choices))
-        yaw_z = float(np.random.uniform(self.z_rot_range[0], self.z_rot_range[1]))
+
+        if self.stratify_yaw:
+            if yaw_bin is None:
+                target_yaw_bin = self._current_yaw_bin
+                self._current_yaw_bin = (self._current_yaw_bin + 1) % self.num_yaw_bins
+            else:
+                target_yaw_bin = int(yaw_bin) % self.num_yaw_bins
+
+            self.last_yaw_bin = target_yaw_bin
+            yaw_min, yaw_max = self.get_yaw_bin_bounds(target_yaw_bin)
+            yaw_z = float(np.random.uniform(yaw_min, yaw_max))
+        else:
+            self.last_yaw_bin = None
+            yaw_z = float(np.random.uniform(self.z_rot_range[0], self.z_rot_range[1]))
+
+        self.last_yaw_deg = yaw_z
 
         # Euler angles in degrees (roll X, pitch Y, yaw Z)
         rot = R.from_euler("xyz", [roll_x, pitch_y, yaw_z], degrees=True)
@@ -319,9 +370,10 @@ class LegoBrickRandomisation:
                 )
             self.set_brick_color(chosen_color)
 
-        strat_info = f", Stratified={self.get_cell_label(self.last_cell_idx)}" if self.last_cell_idx is not None else ""
+        strat_pos_info = f", PosCell={self.get_cell_label(self.last_cell_idx)}" if self.last_cell_idx is not None else ""
+        strat_yaw_info = f", YawOctant={self.get_yaw_bin_label(self.last_yaw_bin)}" if self.last_yaw_bin is not None else ""
         print(
-            f"[LegoBrickRandomisation] Center=[{center_pos[0]:.4f}, {center_pos[1]:.4f}, {center_pos[2]:.4f}]{strat_info}, "
+            f"[LegoBrickRandomisation] Center=[{center_pos[0]:.4f}, {center_pos[1]:.4f}, {center_pos[2]:.4f}]{strat_pos_info}{strat_yaw_info}, "
             f"Half-H={half_h*1000:.1f}mm, Yaw={yaw_z:.1f}°, Pitch={pitch_y:.1f}°, "
             f"Quaternion=[{quat_wxyz[0]:.4f}, {quat_wxyz[1]:.4f}, {quat_wxyz[2]:.4f}, {quat_wxyz[3]:.4f}]"
         )
