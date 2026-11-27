@@ -7,7 +7,7 @@ import sys
 import numpy as np
 import gymnasium as gym
 from gymnasium import spaces
-from typing import Dict, Any, Tuple, Optional
+from typing import Dict, Any, Tuple, Optional, Union, Sequence, List
 import cv2
 
 # Ensure project root is in sys.path
@@ -39,7 +39,7 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         max_episode_steps: int = 600,   # 20 seconds at 30 Hz
         render_mode: Optional[str] = "human",
         randomize: bool = False,
-        brick_rot: str = "full",
+        brick_rot: Union[str, Sequence[str]] = "full",
         randomize_color: bool = True,
         randomize_bin: bool = True,
         randomize_lighting: bool = True,
@@ -51,6 +51,8 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         grid_cells_y: int = 3,
         stratify_yaw: bool = False,
         num_yaw_bins: int = 8,
+        stratify_rot: bool = False,
+        num_xrot_bins: int = 4,
     ):
         super().__init__()
         self.simulation_app = simulation_app
@@ -71,6 +73,8 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         self.grid_cells_y = grid_cells_y
         self.stratify_yaw = stratify_yaw
         self.num_yaw_bins = num_yaw_bins
+        self.stratify_rot = stratify_rot
+        self.num_xrot_bins = num_xrot_bins
 
         self._current_step = 0
         self._episode_count = 0
@@ -80,7 +84,7 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         # -------------------------------------------------------------
         # 6 DoF: shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll, gripper
         self.action_space = spaces.Box(
-            low=np.array([-1.57, -1.0, -1.0, 0.0, -2.5, -0.1], dtype=np.float32),
+            low=np.array([-1.57, -1.0, -1.0, 0.0, -2.5, -0.1745], dtype=np.float32),
             high=np.array([1.57, 1.0, 1.0, 1.8, 2.5, 1.5], dtype=np.float32),
             dtype=np.float32,
         )
@@ -151,20 +155,25 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         if self.randomize:
             self.randomizers = []
 
-            # 1. Lego Brick Randomizer
-            brick_rot_mode = str(self.brick_rot).lower()
-            if brick_rot_mode == "none":
-                x_choices = [0.0]
-                y_choices = [0.0]
-                z_range = (0.0, 0.0)
-            elif brick_rot_mode == "yaw":
-                x_choices = [0.0]
-                y_choices = [0.0]
-                z_range = (0.0, 360.0)
-            else:  # "full"
+            # 1. Lego Brick Randomizer - Parse active rotation modes (array/list or string)
+            active_modes = set()
+            if self.brick_rot is not None:
+                if isinstance(self.brick_rot, (list, tuple)) or (hasattr(self.brick_rot, "__iter__") and not isinstance(self.brick_rot, str)):
+                    active_modes = {str(item).strip().lower() for item in self.brick_rot if str(item).strip()}
+                elif isinstance(self.brick_rot, str):
+                    s = self.brick_rot.strip().lower()
+                    active_modes = {item.strip() for item in s.split(",") if item.strip()}
+
+            active_modes.discard("none")
+
+            if "full" in active_modes:
                 x_choices = None
                 y_choices = None
                 z_range = (0.0, 360.0)
+            else:
+                x_choices = [0.0, 90.0, 180.0, 270.0] if "xrot" in active_modes else [0.0]
+                y_choices = [0.0, 90.0, 180.0, 270.0] if "yrot" in active_modes else [0.0]
+                z_range = (0.0, 360.0) if "yaw" in active_modes else (0.0, 0.0)
 
             brick_rand = LegoBrickRandomisation(
                 brick_prim_path=RED_BRICK_PRIM_PATH,
@@ -179,6 +188,7 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
                 grid_cells_y=self.grid_cells_y,
                 stratify_yaw=self.stratify_yaw,
                 num_yaw_bins=self.num_yaw_bins,
+                stratify_rot=self.stratify_rot,
             )
             self.randomizers.append(brick_rand)
 
@@ -295,9 +305,10 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         episode_id = options.get("episode_id", self._episode_count) if options else self._episode_count
         cell_idx = options.get("cell_idx", None) if options else None
         yaw_bin = options.get("yaw_bin", None) if options else None
+        rot_bin = options.get("rot_bin", None) if options else None
 
         # Domain randomization (brick position, bin position, light intensity, arm home pose)
-        self.sim_env.reset_domain(episode_id=episode_id, cell_idx=cell_idx, yaw_bin=yaw_bin)
+        self.sim_env.reset_domain(episode_id=episode_id, cell_idx=cell_idx, yaw_bin=yaw_bin, rot_bin=rot_bin)
 
         # Step physics a few frames to let objects settle on the tabletop
         for _ in range(10):
@@ -313,6 +324,9 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         active_yaw_bin = getattr(brick_rand, "last_yaw_bin", None) if brick_rand else None
         active_yaw_deg = getattr(brick_rand, "last_yaw_deg", None) if brick_rand else None
         active_yaw_label = brick_rand.get_yaw_bin_label(active_yaw_bin) if (brick_rand and active_yaw_bin is not None) else None
+        active_rot_bin = getattr(brick_rand, "last_rot_bin", None) if brick_rand else None
+        active_rot_deg = getattr(brick_rand, "last_rot_deg", None) if brick_rand else None
+        active_rot_label = brick_rand.get_rot_bin_label(active_rot_bin) if (brick_rand and active_rot_bin is not None) else None
 
         info = {
             "is_success": False,
@@ -322,6 +336,9 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             "yaw_bin": active_yaw_bin,
             "yaw_deg": active_yaw_deg,
             "yaw_label": active_yaw_label,
+            "rot_bin": active_rot_bin,
+            "rot_deg": active_rot_deg,
+            "rot_label": active_rot_label,
         }
         return obs, info
 

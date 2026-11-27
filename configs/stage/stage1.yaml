@@ -1,12 +1,2 @@
 # @package _global_
-stage:
-  name: "stage_1_no_rot_100ep"
-  episodes: 100
-  workers: 4
-  record_interval: 2
-  randomization:
-    brick_rot: "none"             # Fixed flat studs-up (0 deg pitch/roll/yaw)
-    randomize_color: false        # Fixed red brick
-    randomize_bin: false          # Fixed bin pose
-    randomize_lighting: false     # Fixed ceiling lighting
-    randomize_brick_pos: false    # Deterministic center spawn (no position randomization)
+exp_name: "act_stage_1_no_rot_100ep"

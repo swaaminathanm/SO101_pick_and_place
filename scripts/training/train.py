@@ -30,8 +30,10 @@ from models.dataset import SO101LeRobotDataset
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Train ACT Policy for SO-101 Pick-and-Place")
+    parser.add_argument("--exp-name", type=str, default=None, help="Experiment name for TensorBoard & tracking (defaults to output-dir basename)")
     parser.add_argument("--dataset-dir", type=str, default="dataset/so101_pick_place_sim/lerobot_dataset", help="Path to LeRobot dataset")
     parser.add_argument("--output-dir", type=str, default="checkpoints", help="Directory to save model checkpoints and stats")
+    parser.add_argument("--tensorboard-dir", type=str, default=None, help="TensorBoard log directory (defaults to runs/<exp_name>)")
     parser.add_argument("--epochs", type=int, default=50, help="Number of training epochs")
     parser.add_argument("--batch-size", type=int, default=16, help="Batch size for training")
     parser.add_argument("--lr", type=float, default=1e-4, help="Learning rate for AdamW")
@@ -50,17 +52,40 @@ def parse_args():
 
 def main():
     args = parse_args()
-    os.makedirs(args.output_dir, exist_ok=True)
+    output_dir = args.output_dir if os.path.isabs(args.output_dir) else os.path.join(PROJECT_ROOT, args.output_dir)
+    os.makedirs(output_dir, exist_ok=True)
+    args.output_dir = output_dir
+
+    exp_name = args.exp_name or os.path.basename(os.path.abspath(output_dir)) or "default_exp"
+    if args.tensorboard_dir:
+        tb_dir = args.tensorboard_dir if os.path.isabs(args.tensorboard_dir) else os.path.join(PROJECT_ROOT, args.tensorboard_dir)
+    else:
+        tb_dir = os.path.join(PROJECT_ROOT, "runs", exp_name)
+    os.makedirs(tb_dir, exist_ok=True)
+
+    from torch.utils.tensorboard import SummaryWriter
+    writer = SummaryWriter(log_dir=tb_dir)
+
     device = torch.device(args.device)
 
     print("========================================================")
     print("      ACT (Action Chunking with Transformers) Training  ")
+    print(f"  Experiment:   {exp_name}")
     print(f"  Dataset:      {args.dataset_dir}")
     print(f"  Output Dir:   {args.output_dir}")
+    print(f"  TensorBoard:  {tb_dir}")
     print(f"  Epochs:       {args.epochs} | Batch Size: {args.batch_size}")
     print(f"  Chunk Size:   {args.chunk_size} steps (K)")
     print(f"  Device:       {device} ({torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'})")
     print("========================================================\n")
+
+    writer.add_text(
+        "config/train",
+        f"exp_name={exp_name} | dataset={args.dataset_dir} | epochs={args.epochs} | "
+        f"batch_size={args.batch_size} | lr={args.lr} | chunk_size={args.chunk_size} | "
+        f"kl_weight={args.kl_weight} | resume={args.resume_checkpoint}",
+        global_step=0,
+    )
 
     # -----------------------------------------------------------------
     # 1. Dataset Train/Val Split (Stratified by grid cell if metadata available)
@@ -73,8 +98,9 @@ def main():
     if total_episodes == 0:
         raise FileNotFoundError(f"No episodes found at {parquet_pattern}")
 
-    # Inspect meta/episodes.jsonl for cell or yaw stratification info
+    # Inspect meta/episodes.jsonl for rotation, cell, or yaw stratification info
     meta_path = os.path.join(PROJECT_ROOT, args.dataset_dir, "meta", "episodes.jsonl")
+    rot_to_episodes = {}
     cell_to_episodes = {}
     yaw_to_episodes = {}
     unstratified_episodes = []
@@ -89,7 +115,9 @@ def main():
                         ep_idx = rec.get("episode_index")
                         if ep_idx is not None and ep_idx < total_episodes:
                             seen_episodes.add(ep_idx)
-                            if rec.get("cell_idx") is not None:
+                            if rec.get("rot_bin") is not None:
+                                rot_to_episodes.setdefault(rec["rot_bin"], []).append(ep_idx)
+                            elif rec.get("cell_idx") is not None:
                                 cell_to_episodes.setdefault(rec["cell_idx"], []).append(ep_idx)
                             elif rec.get("yaw_bin") is not None:
                                 yaw_to_episodes.setdefault(rec["yaw_bin"], []).append(ep_idx)
@@ -107,11 +135,27 @@ def main():
     train_indices = []
     val_indices = []
 
-    has_stratification = bool(cell_to_episodes or yaw_to_episodes)
+    has_stratification = bool(rot_to_episodes or cell_to_episodes or yaw_to_episodes)
     if has_stratification:
         print(f"[Stratified Split] Partitioning {total_episodes} episodes across metadata strata (val_ratio={args.val_ratio}):")
-        
-        # 1. Stratify by position cells (e.g. Stage 2 episodes)
+
+        # 1. Stratify by discrete rotation bins (e.g. Stage 4 X-rotation episodes)
+        if rot_to_episodes:
+            rot_total = sum(len(v) for v in rot_to_episodes.values())
+            print(f"  --- Discrete Rotation Strata ({rot_total} eps across {len(rot_to_episodes)} bins) ---")
+            for r in sorted(rot_to_episodes.keys()):
+                eps = list(rot_to_episodes[r])
+                rng.shuffle(eps)
+                r_val_count = max(1, int(round(len(eps) * args.val_ratio))) if len(eps) > 3 and args.val_ratio > 0 else 0
+                r_val = eps[:r_val_count]
+                r_train = eps[r_val_count:]
+                val_indices.extend(r_val)
+                train_indices.extend(r_train)
+                rot_names = {0: "0° Flat", 1: "90° Tilt", 2: "180° Flip", 3: "270° Tilt"}
+                r_label = rot_names.get(r, f"Bin {r}")
+                print(f"    - RotBin {r} [{r_label}]: {len(r_train)} train, {len(r_val)} val (Total: {len(eps)})")
+
+        # 2. Stratify by position cells (e.g. Stage 2 episodes)
         if cell_to_episodes:
             cell_total = sum(len(v) for v in cell_to_episodes.values())
             print(f"  --- Position Cell Strata ({cell_total} eps across {len(cell_to_episodes)} cells) ---")
@@ -289,9 +333,18 @@ def main():
         avg_val_kl = val_kl_loss / num_val_batches
 
         elapsed = time.time() - epoch_start
+        current_lr = optimizer.param_groups[0]["lr"]
         print(f"Epoch [{epoch:2d}/{args.epochs:2d}] ({elapsed:.1f}s) | "
               f"Train Loss: {avg_train_total:.4f} (L1: {avg_train_l1:.4f}, KL: {avg_train_kl:.4f}) | "
               f"Val Loss: {avg_val_total:.4f} (Val L1: {avg_val_l1:.4f})")
+
+        writer.add_scalar("train/total_loss", avg_train_total, epoch)
+        writer.add_scalar("train/l1_loss", avg_train_l1, epoch)
+        writer.add_scalar("train/kl_loss", avg_train_kl, epoch)
+        writer.add_scalar("train/lr", current_lr, epoch)
+        writer.add_scalar("val/total_loss", avg_val_total, epoch)
+        writer.add_scalar("val/l1_loss", avg_val_l1, epoch)
+        writer.add_scalar("val/kl_loss", avg_val_kl, epoch)
 
         # Always save latest checkpoint as safety safeguard
         torch.save({
@@ -316,12 +369,19 @@ def main():
             }, best_checkpoint_path)
             print(f"  >>> [*] Best model saved to {best_checkpoint_path} (Val Loss: {best_val_loss:.4f})")
 
+        writer.add_scalar("val/best_loss", best_val_loss, epoch)
+
+    writer.flush()
+    writer.close()
+
     print("\n========================================================")
     print("                 Training Complete!                     ")
+    print(f"  Experiment:    {exp_name}")
     print(f"  Best Val Loss: {best_val_loss:.4f}")
     print(f"  Best Model:    {best_checkpoint_path}")
     print(f"  Last Model:    {last_checkpoint_path}")
     print(f"  Saved Stats:   {stats_path}")
+    print(f"  TensorBoard:   {tb_dir}")
     print("========================================================\n")
 
     if "_sim_app" in locals() or "_sim_app" in globals():

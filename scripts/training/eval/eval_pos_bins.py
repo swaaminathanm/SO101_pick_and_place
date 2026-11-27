@@ -19,6 +19,25 @@ import argparse
 import datetime
 import numpy as np
 
+CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+p = CURRENT_DIR
+while p != "/" and not os.path.exists(os.path.join(p, "run.sh")):
+    p = os.path.dirname(p)
+PROJECT_ROOT = p
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from scripts.training.eval.eval_utils import (
+    add_common_eval_args,
+    create_tb_writer,
+    log_eval_summary_scalars,
+    make_eval_video_path,
+    make_run_timestamp,
+    resolve_exp_name,
+    save_eval_video,
+    should_save_video,
+)
+
 # Parse CLI arguments before SimulationApp initializes
 parser = argparse.ArgumentParser(
     description="Stratified Position Grid Cell Evaluation for Trained ACT Policy with 2D Spatial Heatmap"
@@ -60,10 +79,9 @@ parser.add_argument(
 # Brick Rotation during Position Evaluation
 parser.add_argument(
     "--brick-rot",
-    type=str,
-    default="none",
-    choices=["none", "yaw", "full"],
-    help="Brick rotation mode: 'none' (fixed studs up, default), 'yaw' (random 360°), 'full' (random 3D)",
+    nargs="+",
+    default=["none"],
+    help="Brick rotation modes: none, yaw, xrot, yrot, full (e.g. --brick-rot none. Default: none)",
 )
 
 # Scene Randomization Controls
@@ -140,11 +158,12 @@ parser.add_argument(
 parser.add_argument(
     "--decay-rate",
     type=float,
-    default=0.01,
-    help="Exponential decay rate m for weighting older predictions: w = exp(-m * age) (default: 0.01)",
+    default=0.25,
+    help="Exponential decay rate m for weighting older predictions: w = exp(-m * age) (default: 0.25)",
 )
 parser.add_argument("--chunk-size", type=int, default=50, help="Future action chunk size (default: 50)")
 parser.add_argument("--action-dim", type=int, default=6, help="Action dimension (default: 6)")
+add_common_eval_args(parser)
 
 if "-h" in sys.argv or "--help" in sys.argv:
     parser.print_help()
@@ -157,11 +176,7 @@ from isaacsim import SimulationApp
 
 simulation_app = SimulationApp({"headless": args.headless})
 
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(os.path.dirname(CURRENT_DIR))
-if PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, PROJECT_ROOT)
-
+import matplotlib.pyplot as plt
 import torch
 from envs import SO101LegoPickPlaceGymEnv
 from models.act import ACTPolicy
@@ -169,7 +184,7 @@ from models.processor import RobotObservationProcessor
 from models.temporal_ensemble import TemporalEnsembleBuffer
 from motion import SO101PickPlaceController
 from randomisation import LegoBrickRandomisation
-from scripts.training.eval_plots import plot_observation_inputs, plot_spatial_heatmap
+from scripts.training.eval.eval_plots import plot_observation_inputs, plot_spatial_heatmap
 
 
 def main():
@@ -238,6 +253,11 @@ def main():
     val_loss = checkpoint.get("val_loss", 0.0)
     print(f"[ACT] Policy successfully loaded from epoch {epoch} (Val Loss: {val_loss:.4f})")
 
+    exp_name = resolve_exp_name(checkpoint_path, args.exp_name)
+    run_timestamp = make_run_timestamp()
+    tb_writer, tb_log_dir = create_tb_writer(args.tb_dir, exp_name, PROJECT_ROOT)
+    ckpt_step = int(epoch) if isinstance(epoch, (int, np.integer)) else 0
+
     ensembler = TemporalEnsembleBuffer(
         chunk_size=args.chunk_size,
         action_dim=args.action_dim,
@@ -280,14 +300,18 @@ def main():
 
     print("\n" + "=" * 70)
     print("      SO-101 Stratified Position Grid Evaluation")
+    print(f"  Experiment Name:    {exp_name}")
     print(f"  Execution Mode:     {mode_desc}")
     print(f"  Live Agent:         {live_agent.upper()}")
     print(f"  Shadow Agent:       {shadow_agent.upper()}")
     print(f"  Checkpoint:         {checkpoint_path}")
+    print(f"  Eval Videos:        {args.save_videos} -> {os.path.join(args.video_dir, exp_name, run_timestamp)}")
+    print(f"  TensorBoard:        {tb_log_dir}")
     print(f"  Grid Dimensions:    {args.grid_cells_x}x{args.grid_cells_y} = {total_cells} cells")
     print(f"  Trials per Cell:    {args.trials_per_cell}")
     print(f"  Total Episodes:     {total_eval_episodes}")
-    print(f"  Brick Rotation:     {args.brick_rot.upper()}")
+    rot_str = " ".join(args.brick_rot) if isinstance(args.brick_rot, list) else str(args.brick_rot)
+    print(f"  Brick Rotation:     {rot_str.upper()}")
     print(f"  Max Steps/Episode:  {args.max_steps} ({args.max_steps / 30.0:.1f}s)")
     print(f"  Temporal Ensemble:  {args.temporal_ensemble} (decay={args.decay_rate}, chunk={args.chunk_size})")
     print("=" * 70 + "\n")
@@ -322,16 +346,23 @@ def main():
         ep_keyframe_steps = []
         ep_keyframe_overhead = []
         ep_keyframe_wrist = []
+        ep_video_overhead = []
+        ep_video_wrist = []
+        terminated = False
 
         while not done and simulation_app.is_running():
             step += 1
+
+            if args.save_videos != "none":
+                ep_video_overhead.append(obs["overhead_rgb"])
+                ep_video_wrist.append(obs["wrist_rgb"])
 
             # A. Compute Policy Action
             inputs = processor.process_observation(obs)
 
             ep_input_norm_states.append(inputs["state"].detach().cpu().numpy().flatten())
             ep_input_raw_states.append(np.asarray(obs["joint_positions"], dtype=np.float32).flatten())
-            if step == 1 or step % 25 == 0:
+            if args.save_episode_plots and (step == 1 or step % 25 == 0):
                 ep_keyframe_steps.append(step)
                 ep_keyframe_overhead.append(inputs["images"]["overhead"][0].permute(1, 2, 0).detach().cpu().numpy())
                 ep_keyframe_wrist.append(inputs["images"]["wrist"][0].permute(1, 2, 0).detach().cpu().numpy())
@@ -385,12 +416,29 @@ def main():
             done = terminated or truncated
 
             if terminated:
+                if args.save_videos != "none":
+                    ep_video_overhead.append(obs["overhead_rgb"])
+                    ep_video_wrist.append(obs["wrist_rgb"])
                 print(f"  >>> SUCCESS: Brick placed in bin at step {step} ({step / 30.0:.2f}s)!")
                 success_count += 1
                 break
 
         if not terminated:
             print(f"  >>> Episode {ep_num} ended without placement (steps: {step}).")
+
+        if should_save_video(args.save_videos, terminated) and ep_video_overhead:
+            vid_path = make_eval_video_path(
+                video_dir=args.video_dir,
+                exp_name=exp_name,
+                suite="pos_bins",
+                mode=mode,
+                tag=f"cell{active_cell:02d}",
+                ep_num=ep_num,
+                is_success=terminated,
+                project_root=PROJECT_ROOT,
+                run_timestamp=run_timestamp,
+            )
+            save_eval_video(ep_video_overhead, ep_video_wrist, vid_path)
 
         # Update per-cell statistics
         cell_stats[active_cell]["trials"] += 1
@@ -422,13 +470,12 @@ def main():
                 f"Mean EE Error = {ep_mean_ee_err:.2f} cm{grasp_str}"
             )
 
-            # Final step keyframe
-            if len(ep_keyframe_steps) > 0 and ep_keyframe_steps[-1] != step:
-                ep_keyframe_steps.append(step)
-                ep_keyframe_overhead.append(inputs["images"]["overhead"][0].permute(1, 2, 0).detach().cpu().numpy())
-                ep_keyframe_wrist.append(inputs["images"]["wrist"][0].permute(1, 2, 0).detach().cpu().numpy())
+            if args.save_episode_plots and len(ep_keyframe_steps) > 0:
+                if ep_keyframe_steps[-1] != step:
+                    ep_keyframe_steps.append(step)
+                    ep_keyframe_overhead.append(inputs["images"]["overhead"][0].permute(1, 2, 0).detach().cpu().numpy())
+                    ep_keyframe_wrist.append(inputs["images"]["wrist"][0].permute(1, 2, 0).detach().cpu().numpy())
 
-            if len(ep_keyframe_steps) > 0:
                 plot_observation_inputs(
                     keyframe_steps=ep_keyframe_steps,
                     overhead_frames=ep_keyframe_overhead,
@@ -444,7 +491,7 @@ def main():
                     ee_policy_pos=np.asarray(ep_ee_policy_pos, dtype=np.float32),
                     ee_ctrl_pos=np.asarray(ep_ee_ctrl_pos, dtype=np.float32),
                     normalized_states=np.asarray(ep_input_norm_states, dtype=np.float32),
-                    output_dir=args.plot_dir,
+                    output_dir=os.path.join(args.plot_dir, exp_name),
                 )
 
     # Evaluation Summary
@@ -512,15 +559,33 @@ def main():
     print(col_header)
     print("  +" + "-" * (divider_len - 3) + "+\n")
 
-    # Generate and save matplotlib spatial heatmap plot
-    heatmap_path = plot_spatial_heatmap(
+    # Generate spatial heatmap and log metrics/plot to TensorBoard
+    fig, heatmap_path = plot_spatial_heatmap(
         cell_stats=cell_stats,
         grid_cells_x=nx,
         grid_cells_y=ny,
-        output_dir=args.plot_dir,
+        output_dir=os.path.join(args.plot_dir, exp_name),
         mode=mode,
+        save_png=args.save_summary_png,
+        return_fig=True,
     )
-    print(f"  >>> Spatial Tabletop Heatmap generated at: {heatmap_path}\n")
+    tb_prefix = f"eval_pos_bins/{mode}"
+    log_eval_summary_scalars(tb_writer, tb_prefix, success_rate, all_episodes_mae, all_episodes_ee_err, ckpt_step)
+    for c_idx in range(total_cells):
+        c_data = cell_stats[c_idx]
+        if c_data["trials"] > 0:
+            tb_writer.add_scalar(
+                f"{tb_prefix}/cell_{c_idx:02d}_success_rate",
+                100.0 * c_data["successes"] / c_data["trials"],
+                ckpt_step,
+            )
+    tb_writer.add_figure(f"{tb_prefix}/spatial_heatmap", fig, global_step=ckpt_step)
+    plt.close(fig)
+    tb_writer.flush()
+    tb_writer.close()
+    print(f"  >>> TensorBoard metrics & heatmap logged to: {tb_log_dir}")
+    if heatmap_path:
+        print(f"  >>> Spatial Tabletop Heatmap PNG saved at: {heatmap_path}\n")
 
     env.close()
     simulation_app.close()

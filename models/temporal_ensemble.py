@@ -35,13 +35,13 @@ class TemporalEnsembleBuffer:
         self,
         chunk_size: int = 50,
         action_dim: int = 6,
-        decay_rate: float = 0.01,
+        decay_rate: float = 0.25,
     ):
         """
         Args:
             chunk_size: Number of future actions in each predicted chunk (K).
             action_dim: Dimension of robot actions (e.g. 6 DoF).
-            decay_rate: Exponential decay parameter (m). Default 0.01.
+            decay_rate: Exponential decay parameter (m). Default 0.25.
                         m = 0.01: Slightly prefers newer predictions while retaining past smoothness.
                         m = 0.00: Uniform moving average across all overlapping predictions.
         """

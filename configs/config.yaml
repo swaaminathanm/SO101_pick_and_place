@@ -1,6 +1,9 @@
 defaults:
-  - stage: stage1
   - _self_
+  - stage: stage1
+
+# Experiment name (overridden by stage/*.yaml or CLI `exp_name=...`)
+exp_name: "default_exp"
 
 # Prevent Hydra from changing current working directory
 hydra:
@@ -9,14 +12,12 @@ hydra:
   run:
     dir: outputs/${now:%Y-%m-%d}/${now:%H-%M-%S}
 
-# Execution mode: "all" (generate then train), "generate-dataset", or "train"
-mode: "all"
-
 dataset:
-  output_dir: "dataset/${stage.name}"
+  output_dir: "dataset/raw/${exp_name}"
 
 training:
-  output_dir: "checkpoints/act_${stage.name}"
+  output_dir: "checkpoints/${exp_name}"
+  tensorboard_dir: "runs/${exp_name}"
   epochs: 60
   batch_size: 32
   lr: 1e-4

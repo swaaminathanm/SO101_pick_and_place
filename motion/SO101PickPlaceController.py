@@ -43,9 +43,9 @@ class SO101PickPlaceController:
     _GRIPPER_JOINT_NAME: str = "gripper"
     _TOOL_FRAME_NAME: str = "gripper_frame_link"
 
-    # Gripper limits in radians: -10 deg close, 100 deg open
+    # Gripper limits in radians: -10 deg close (-0.1745 rad), 100 deg open
     _OPEN_POS: float = 1.2
-    _CLOSED_POS: float = -0.05
+    _CLOSED_POS: float = -0.13
 
     _PRE_GRASP_OFFSET_Z: float = 0.08   # 8 cm above brick
     _BIN_OFFSET_Z: float = 0.20         # 20 cm vertical offset (+Z) on top of bin center
@@ -494,8 +494,9 @@ class SO101PickPlaceController:
         )
         grip_angle = float(dofs_np.flatten()[self._finger_idx]) if self._finger_idx is not None else 0.0
 
-        # Gripper closes over ~20-25 frames achieving snug contact
-        if (self._step >= 25 or abs(grip_angle - self._closed_pos) < 0.03) and not self.is_phase_converged(PickPlacePhase.GRASP):
+        # Wait the full 25 frames regardless of jaw angle so thin brick faces (e.g. 11.35 mm side grasps)
+        # do not exit GRASP early and trigger premature lifting before firm contact settles.
+        if self._step >= 25 and not self.is_phase_converged(PickPlacePhase.GRASP):
             self._phase_converged[PickPlacePhase.GRASP] = True
             print(f">>> [Episode {self._episode_id} | {self._phase.name} CONVERGED at Step {self._step}!] Object firmly gripped!")
             print(f"    Gripper joint angle: {np.degrees(grip_angle):.1f} deg ({grip_angle:.3f} rad)")

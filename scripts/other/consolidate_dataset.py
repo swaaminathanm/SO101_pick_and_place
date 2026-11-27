@@ -10,6 +10,7 @@ import json
 import shutil
 import argparse
 import glob
+import datetime
 from typing import List, Tuple, Optional
 import numpy as np
 import pyarrow as pa
@@ -82,7 +83,15 @@ def select_dataset_episodes(d_dir: str, max_count: Optional[int] = None) -> List
                     if line_str:
                         rec = json.loads(line_str)
                         ep_idx = rec.get("episode_index")
-                        cell_idx = rec.get("cell_idx")
+                        cell_idx = (
+                            rec.get("rot_bin")
+                            if rec.get("rot_bin") is not None
+                            else (
+                                rec.get("cell_idx")
+                                if rec.get("cell_idx") is not None
+                                else rec.get("yaw_bin")
+                            )
+                        )
                         if ep_idx is not None and cell_idx is not None and ep_idx in ep_indices:
                             cell_to_eps.setdefault(cell_idx, []).append(ep_idx)
         except Exception as e:
@@ -168,6 +177,7 @@ def merge_datasets(dataset_specs: List[str], output_dir: str):
     global_ep_idx = 0
     global_frame_idx = 0
     merged_episodes_meta = []
+    mix_sources = []
     fps = 30
 
     for spec in dataset_specs:
@@ -202,6 +212,12 @@ def merge_datasets(dataset_specs: List[str], output_dir: str):
 
         selected_eps = select_dataset_episodes(d_dir, max_count=max_count)
         print(f"[{d_name}] Selected {len(selected_eps)} episodes to copy & merge into output.")
+        mix_sources.append({
+            "spec": spec,
+            "source_dir": os.path.relpath(d_dir, PROJECT_ROOT) if d_dir.startswith(PROJECT_ROOT) else d_dir,
+            "requested_count": max_count,
+            "selected_count": len(selected_eps),
+        })
 
         for orig_ep_idx in selected_eps:
             orig_p_file = os.path.join(d_dir, "data", "chunk-000", f"episode_{orig_ep_idx:06d}.parquet")
@@ -249,6 +265,12 @@ def merge_datasets(dataset_specs: List[str], output_dir: str):
                 meta_dict["yaw_deg"] = orig_meta["yaw_deg"]
             if "yaw_label" in orig_meta:
                 meta_dict["yaw_label"] = orig_meta["yaw_label"]
+            if "rot_bin" in orig_meta:
+                meta_dict["rot_bin"] = orig_meta["rot_bin"]
+            if "rot_deg" in orig_meta:
+                meta_dict["rot_deg"] = orig_meta["rot_deg"]
+            if "rot_label" in orig_meta:
+                meta_dict["rot_label"] = orig_meta["rot_label"]
             merged_episodes_meta.append(meta_dict)
 
             global_frame_idx += ep_len
@@ -297,11 +319,23 @@ def merge_datasets(dataset_specs: List[str], output_dir: str):
     with open(os.path.join(final_meta_dir, "info.json"), "w") as f:
         json.dump(info, f, indent=2)
 
+    mix_manifest = {
+        "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "output_dir": os.path.relpath(output_dir, PROJECT_ROOT) if output_dir.startswith(PROJECT_ROOT) else output_dir,
+        "total_episodes": global_ep_idx,
+        "total_frames": global_frame_idx,
+        "sources": mix_sources,
+    }
+    manifest_path = os.path.join(final_meta_dir, "mix_manifest.json")
+    with open(manifest_path, "w") as f:
+        json.dump(mix_manifest, f, indent=2)
+
     print(f"\n=======================================================")
     print(f"  [SUCCESS] Datasets Successfully Merged!")
     print(f"  Total Episodes Merged:       {global_ep_idx}")
     print(f"  Total Frames Indexed:        {global_frame_idx}")
     print(f"  Unified Dataset Directory:   {output_dir}")
+    print(f"  Mix Manifest Saved:          {manifest_path}")
 
     # Print stratification summary
     strat_counts = {}
@@ -346,6 +380,7 @@ def consolidate(output_base: str, keep_worker_dirs: bool = False):
     global_ep_idx = 0
     global_frame_idx = 0
     merged_episodes_meta = []
+    mix_sources = []
     fps = 30
 
     for w_dir in worker_dirs:
@@ -428,6 +463,12 @@ def consolidate(output_base: str, keep_worker_dirs: bool = False):
                 meta_dict["yaw_deg"] = orig_meta["yaw_deg"]
             if "yaw_label" in orig_meta:
                 meta_dict["yaw_label"] = orig_meta["yaw_label"]
+            if "rot_bin" in orig_meta:
+                meta_dict["rot_bin"] = orig_meta["rot_bin"]
+            if "rot_deg" in orig_meta:
+                meta_dict["rot_deg"] = orig_meta["rot_deg"]
+            if "rot_label" in orig_meta:
+                meta_dict["rot_label"] = orig_meta["rot_label"]
             merged_episodes_meta.append(meta_dict)
 
             global_frame_idx += ep_len
@@ -505,14 +546,19 @@ def consolidate(output_base: str, keep_worker_dirs: bool = False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Consolidate parallel worker datasets or merge multiple datasets into LeRobot format")
-    parser.add_argument("--output-base", "--output-dir", dest="output_dir", type=str, default="./lerobot_dataset",
+    parser.add_argument("--output-base", "--output-dir", dest="output_dir", type=str, default=None,
                         help="Unified dataset output directory")
+    parser.add_argument("--mix-name", type=str, default=None,
+                        help="Shorthand mix name when merging datasets (writes to dataset/mixes/<mix_name>)")
     parser.add_argument("--merge-datasets", nargs="+", default=None,
                         help="Merge multiple existing datasets into one (e.g. datasetA:50 datasetB:40 or datasetA datasetB)")
     parser.add_argument("--keep-workers", action="store_true", help="Keep temporary worker directories during worker consolidation")
     args = parser.parse_args()
 
     if args.merge_datasets:
-        merge_datasets(args.merge_datasets, output_dir=args.output_dir)
+        out_dir = args.output_dir
+        if out_dir is None:
+            out_dir = os.path.join("dataset", "mixes", args.mix_name) if args.mix_name else "./lerobot_dataset"
+        merge_datasets(args.merge_datasets, output_dir=out_dir)
     else:
-        consolidate(args.output_dir, keep_worker_dirs=args.keep_workers)
+        consolidate(args.output_dir or "./lerobot_dataset", keep_worker_dirs=args.keep_workers)

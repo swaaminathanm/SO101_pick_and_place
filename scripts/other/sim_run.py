@@ -20,7 +20,7 @@ parser.add_argument("--max-steps", type=int, default=600, help="Max control step
 parser.add_argument("--decimation", type=int, default=2, help="Physics decimation factor (default: 2, 60Hz physics / 2 = 30Hz control)")
 parser.add_argument("--randomize", dest="randomize", action="store_true", default=True, help="Enable domain randomization (default: True)")
 parser.add_argument("--no-randomize", dest="randomize", action="store_false", help="Disable domain randomization")
-parser.add_argument("--brick-rot", type=str, default="full", choices=["none", "yaw", "full"], help="Brick rotation mode (default: full)")
+parser.add_argument("--brick-rot", nargs="+", default=["full"], help="Brick rotation modes: none, yaw, xrot, yrot, full (e.g. --brick-rot xrot yaw. Default: full)")
 parser.add_argument("--randomize-color", dest="randomize_color", action="store_true", default=True, help="Randomize brick color (default: True)")
 parser.add_argument("--no-randomize-color", dest="randomize_color", action="store_false", help="Fixed brick color")
 parser.add_argument("--randomize-bin", dest="randomize_bin", action="store_true", default=True, help="Randomize bin position (default: True)")

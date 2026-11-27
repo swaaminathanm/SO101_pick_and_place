@@ -22,23 +22,35 @@ Dataset Structure Created:
 import os
 import sys
 import json
+import time
+import signal
 import random
 import argparse
+import subprocess
 import numpy as np
 import imageio.v2 as imageio
+
+# Ensure project root is in sys.path
+CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+PROJECT_ROOT = os.path.dirname(os.path.dirname(CURRENT_DIR))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
 
 # Parse known CLI flags before SimulationApp startup
 parser = argparse.ArgumentParser(description="SO-101 LeRobot Demonstration Dataset Generator")
 parser.add_argument("--headless", action="store_true", default=True, help="Run simulation headlessly")
+parser.add_argument("--workers", type=int, default=1, help="Number of parallel Isaac Sim workers to spawn (default: 1)")
 parser.add_argument("--worker-id", type=int, default=0, help="Worker ID for parallel collection")
+parser.add_argument("--schedule-offset", type=int, default=0, help="Episode offset for stratified schedules across parallel workers")
+parser.add_argument("--keep-workers", action="store_true", default=False, help="Keep temporary worker_* directories after consolidation")
 parser.add_argument("--num-episodes", type=int, default=10, help="Number of successful episodes to collect")
 parser.add_argument("--max-steps", type=int, default=400, help="Max control steps per episode (default: 400 = ~13.3s at 30Hz)")
 parser.add_argument("--record-interval", type=int, default=2, help="Subsample rate / decimation (2 = 30Hz from 60Hz physics)")
 parser.add_argument("--output-dir", type=str, default="./lerobot_dataset", help="Output directory for this worker")
 
 # Granular domain randomization flags
-parser.add_argument("--brick-rot", type=str, default="full", choices=["none", "yaw", "full"],
-                    help="Brick rotation mode: none (fixed flat studs-up), yaw (planar 0-360 deg), full (all 6 faces)")
+parser.add_argument("--brick-rot", nargs="+", default=["full"],
+                    help="Brick rotation modes: none, yaw, xrot, yrot, full (e.g. --brick-rot xrot yaw. Default: full)")
 parser.add_argument("--randomize-color", action="store_true", default=True, help="Randomize brick albedo color (default: True)")
 parser.add_argument("--no-randomize-color", dest="randomize_color", action="store_false", help="Keep fixed single brick color")
 parser.add_argument("--randomize-bin", action="store_true", default=True, help="Randomize bin position and yaw (default: True)")
@@ -58,19 +70,207 @@ parser.add_argument("--num-yaw-bins", type=int, default=8,
                     help="Number of yaw sectors across 360 degrees (default: 8 octants)")
 parser.add_argument("--target-yaw-bins", "--yaw-bins", type=int, nargs="+", default=None,
                     help="Specific yaw octant indices to collect data for (e.g. --target-yaw-bins 0 1 2)")
+parser.add_argument("--stratify-xrot", "--stratify-rot", dest="stratify_rot", action="store_true", default=False,
+                    help="Enable stratification across discrete brick X-rotation bins (default: False)")
+parser.add_argument("--num-xrot-bins", type=int, default=4,
+                    help="Number of discrete X-rotation bins (default: 4: [0, 90, 180, 270])")
+parser.add_argument("--target-xrot-bins", "--xrot-bins", dest="target_xrot_bins", type=int, nargs="+", default=None,
+                    help="Specific X-rotation bin indices to collect data for (e.g. --target-xrot-bins 1 2 3)")
 parser.add_argument("--debug-draw", action="store_true", default=False, help="Enable viewport debug draw lines (default: False)")
 args, _ = parser.parse_known_args()
 
-# Initialize Isaac Sim SimulationApp
+
+def _get_num_gpus() -> int:
+    """Detects available NVIDIA GPUs via nvidia-smi."""
+    try:
+        output = subprocess.check_output(["nvidia-smi", "-L"], text=True, stderr=subprocess.DEVNULL)
+        lines = [line.strip() for line in output.strip().splitlines() if line.strip()]
+        return max(1, len(lines))
+    except Exception:
+        return 1
+
+
+def _build_worker_flags(parsed_args: argparse.Namespace) -> list[str]:
+    """Serializes dataset generation flags for spawning worker subprocesses."""
+    flags = [
+        "--max-steps", str(parsed_args.max_steps),
+        "--record-interval", str(parsed_args.record_interval),
+        "--brick-rot", *[str(m) for m in parsed_args.brick_rot],
+        "--randomize-color" if parsed_args.randomize_color else "--no-randomize-color",
+        "--randomize-bin" if parsed_args.randomize_bin else "--no-randomize-bin",
+        "--randomize-lighting" if parsed_args.randomize_lighting else "--no-randomize-lighting",
+        "--randomize-brick-pos" if parsed_args.randomize_brick_pos else "--no-randomize-brick-pos",
+    ]
+    if parsed_args.headless:
+        flags.append("--headless")
+    if parsed_args.debug_draw:
+        flags.append("--debug-draw")
+    if parsed_args.stratify_pos or parsed_args.target_cells is not None:
+        flags.extend([
+            "--stratify-pos",
+            "--grid-cells-x", str(parsed_args.grid_cells_x),
+            "--grid-cells-y", str(parsed_args.grid_cells_y),
+        ])
+        if parsed_args.target_cells is not None:
+            flags.extend(["--target-cells", *[str(c) for c in parsed_args.target_cells]])
+    if parsed_args.stratify_yaw or parsed_args.target_yaw_bins is not None:
+        flags.extend(["--stratify-yaw", "--num-yaw-bins", str(parsed_args.num_yaw_bins)])
+        if parsed_args.target_yaw_bins is not None:
+            flags.extend(["--target-yaw-bins", *[str(b) for b in parsed_args.target_yaw_bins]])
+    if parsed_args.stratify_rot or parsed_args.target_xrot_bins is not None:
+        flags.extend(["--stratify-xrot", "--num-xrot-bins", str(parsed_args.num_xrot_bins)])
+        if parsed_args.target_xrot_bins is not None:
+            flags.extend(["--target-xrot-bins", *[str(b) for b in parsed_args.target_xrot_bins]])
+    return flags
+
+
+def run_parallel_workers(parsed_args: argparse.Namespace) -> None:
+    """Spawns parallel Isaac Sim workers and consolidates their outputs into one LeRobot dataset."""
+    num_workers = max(1, int(parsed_args.workers))
+    total_episodes = max(1, int(parsed_args.num_episodes))
+    output_dir = parsed_args.output_dir
+    if not os.path.isabs(output_dir):
+        output_dir = os.path.join(PROJECT_ROOT, output_dir)
+    output_dir = os.path.abspath(output_dir)
+
+    num_gpus = _get_num_gpus()
+    worker_flags = _build_worker_flags(parsed_args)
+
+    # Distribute episodes evenly across workers so total equals --num-episodes exactly
+    base_eps = total_episodes // num_workers
+    rem_eps = total_episodes % num_workers
+    worker_specs = []
+    offset = int(parsed_args.schedule_offset)
+    for i in range(num_workers):
+        ep_count = base_eps + (1 if i < rem_eps else 0)
+        if ep_count <= 0:
+            continue
+        worker_specs.append((i, ep_count, offset))
+        offset += ep_count
+
+    print("========================================================")
+    print("  SO-101 LeRobot Parallel Dataset Generation")
+    print(f"  Total Target Episodes: {total_episodes} across {len(worker_specs)} workers")
+    print(f"  Detected GPUs:         {num_gpus}")
+    print(f"  Output Directory:      {output_dir}")
+    print(f"  Worker Flags:          {' '.join(worker_flags)}")
+    print("========================================================\n")
+
+    os.makedirs(output_dir, exist_ok=True)
+    run_script = os.path.join(PROJECT_ROOT, "run.sh")
+    generator_script = os.path.abspath(__file__)
+
+    worker_procs: list[subprocess.Popen] = []
+    worker_log_files = []
+
+    def cleanup_procs(signum=None, frame=None):
+        print("\n[Generator] Terminating all active worker processes...")
+        for p in worker_procs:
+            if p.poll() is None:
+                try:
+                    p.terminate()
+                except Exception:
+                    pass
+        for p in worker_procs:
+            if p.poll() is None:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+        for lf in worker_log_files:
+            try:
+                lf.close()
+            except Exception:
+                pass
+        if signum is not None:
+            sys.exit(1)
+
+    signal.signal(signal.SIGINT, cleanup_procs)
+    signal.signal(signal.SIGTERM, cleanup_procs)
+
+    try:
+        for worker_id, ep_count, sched_offset in worker_specs:
+            gpu_id = worker_id % num_gpus
+            worker_dir = os.path.join(output_dir, f"worker_{worker_id}")
+            log_path = os.path.join(output_dir, f"worker_{worker_id}.log")
+            log_file = open(log_path, "w")
+            worker_log_files.append(log_file)
+
+            cmd = [
+                run_script,
+                generator_script,
+                "--workers", "1",
+                "--worker-id", str(worker_id),
+                "--num-episodes", str(ep_count),
+                "--schedule-offset", str(sched_offset),
+                "--output-dir", worker_dir,
+            ] + worker_flags
+
+            env = os.environ.copy()
+            env["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
+
+            p = subprocess.Popen(
+                cmd,
+                cwd=PROJECT_ROOT,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                env=env,
+            )
+            worker_procs.append(p)
+            print(
+                f"  [Worker {worker_id}] Launched on GPU {gpu_id} "
+                f"({ep_count} eps, offset={sched_offset}, PID={p.pid}) -> Log: {log_path}"
+            )
+
+        print(f"\nAll {len(worker_specs)} parallel workers running. Waiting for completion...")
+        print(f"Monitor live progress with: tail -f {output_dir}/worker_*.log\n")
+
+        start_time = time.time()
+        while True:
+            alive = [p for p in worker_procs if p.poll() is None]
+            if not alive:
+                break
+            elapsed = time.time() - start_time
+            print(f"  [Progress] {len(alive)}/{len(worker_specs)} workers active ({int(elapsed)}s elapsed)...", end="\r")
+            time.sleep(3)
+
+        print("\n")
+        failed = [(worker_specs[idx][0], p.poll()) for idx, p in enumerate(worker_procs) if p.poll() != 0]
+        if failed:
+            print(f"[Error] Workers exited with errors: {failed}")
+            print(f"Check worker logs in {output_dir}/")
+            sys.exit(1)
+
+        print("All worker processes completed successfully!")
+    finally:
+        for lf in worker_log_files:
+            try:
+                lf.close()
+            except Exception:
+                pass
+
+    print("\n========================================================")
+    print("  Consolidating worker datasets into unified format...")
+    print("========================================================")
+    try:
+        from scripts.other.consolidate_dataset import consolidate
+        consolidate(output_base=output_dir, keep_worker_dirs=parsed_args.keep_workers)
+    except (ImportError, ModuleNotFoundError):
+        consolidate_script = os.path.join(PROJECT_ROOT, "scripts", "other", "consolidate_dataset.py")
+        consolidate_cmd = [run_script, consolidate_script, "--output-base", output_dir]
+        if parsed_args.keep_workers:
+            consolidate_cmd.append("--keep-workers")
+        subprocess.check_call(consolidate_cmd, cwd=PROJECT_ROOT)
+
+
+if args.workers > 1:
+    run_parallel_workers(args)
+    sys.exit(0)
+
+# Initialize Isaac Sim SimulationApp (single-worker execution)
 from isaacsim import SimulationApp
 
 simulation_app = SimulationApp({"headless": args.headless})
-
-# Ensure project root is in sys.path
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(os.path.dirname(CURRENT_DIR))
-if PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, PROJECT_ROOT)
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -137,6 +337,8 @@ def main():
         grid_cells_y=args.grid_cells_y,
         stratify_yaw=args.stratify_yaw or (args.target_yaw_bins is not None),
         num_yaw_bins=args.num_yaw_bins,
+        stratify_rot=args.stratify_rot or (args.target_xrot_bins is not None),
+        num_xrot_bins=args.num_xrot_bins,
     )
 
     # 2. Setup cuMotion Pick-and-Place Expert Controller
@@ -179,16 +381,19 @@ def main():
     attempt_idx = 0
     episodes_meta = []
 
+    def _build_stratified_schedule(bins: list[int]) -> tuple[list[int], dict[int, int]]:
+        schedule = [bins[(i + args.schedule_offset) % len(bins)] for i in range(args.num_episodes)]
+        counts = {b: 0 for b in bins}
+        return schedule, counts
+
     if args.stratify_pos or args.target_cells is not None:
         total_cells = args.grid_cells_x * args.grid_cells_y
         if args.target_cells:
             target_cell_list = [int(c) % total_cells for c in args.target_cells]
-            cell_schedule = [target_cell_list[i % len(target_cell_list)] for i in range(args.num_episodes)]
-            cell_success_counts = {c: 0 for c in target_cell_list}
+            cell_schedule, cell_success_counts = _build_stratified_schedule(target_cell_list)
             print(f"  [Worker {args.worker_id}] Targeted Cell Collection: Enabled for cells {target_cell_list}")
         else:
-            cell_schedule = [i % total_cells for i in range(args.num_episodes)]
-            cell_success_counts = {c: 0 for c in range(total_cells)}
+            cell_schedule, cell_success_counts = _build_stratified_schedule(list(range(total_cells)))
             print(f"  [Worker {args.worker_id}] Cell Stratification: Enabled ({args.grid_cells_x}x{args.grid_cells_y} = {total_cells} cells)")
     else:
         cell_schedule = None
@@ -198,16 +403,27 @@ def main():
         num_yaw_bins = args.num_yaw_bins
         if args.target_yaw_bins:
             target_yaw_list = [int(b) % num_yaw_bins for b in args.target_yaw_bins]
-            yaw_schedule = [target_yaw_list[i % len(target_yaw_list)] for i in range(args.num_episodes)]
-            yaw_success_counts = {b: 0 for b in target_yaw_list}
+            yaw_schedule, yaw_success_counts = _build_stratified_schedule(target_yaw_list)
             print(f"  [Worker {args.worker_id}] Targeted Yaw Collection: Enabled for octants {target_yaw_list}")
         else:
-            yaw_schedule = [i % num_yaw_bins for i in range(args.num_episodes)]
-            yaw_success_counts = {b: 0 for b in range(num_yaw_bins)}
+            yaw_schedule, yaw_success_counts = _build_stratified_schedule(list(range(num_yaw_bins)))
             print(f"  [Worker {args.worker_id}] Yaw Stratification: Enabled ({num_yaw_bins} octants across 360°)")
     else:
         yaw_schedule = None
         yaw_success_counts = None
+
+    if args.stratify_rot or args.target_xrot_bins is not None:
+        num_xrot_bins = args.num_xrot_bins
+        if args.target_xrot_bins:
+            target_rot_list = [int(b) for b in args.target_xrot_bins]
+            rot_schedule, rot_success_counts = _build_stratified_schedule(target_rot_list)
+            print(f"  [Worker {args.worker_id}] Targeted X-Rotation Collection: Enabled for bins {target_rot_list}")
+        else:
+            rot_schedule, rot_success_counts = _build_stratified_schedule(list(range(num_xrot_bins)))
+            print(f"  [Worker {args.worker_id}] X-Rotation Stratification: Enabled ({num_xrot_bins} bins)")
+    else:
+        rot_schedule = None
+        rot_success_counts = None
 
     try:
         while successful_episodes < args.num_episodes and simulation_app.is_running():
@@ -220,6 +436,8 @@ def main():
                 reset_options["cell_idx"] = cell_schedule[successful_episodes]
             if yaw_schedule is not None:
                 reset_options["yaw_bin"] = yaw_schedule[successful_episodes]
+            if rot_schedule is not None:
+                reset_options["rot_bin"] = rot_schedule[successful_episodes]
 
             obs, info = env.reset(seed=current_seed, options=reset_options)
             controller.reset(episode_id=ep_idx)
@@ -228,12 +446,18 @@ def main():
             active_yaw_bin = info.get("yaw_bin")
             active_yaw_deg = info.get("yaw_deg")
             active_yaw_label = info.get("yaw_label")
+            active_rot_bin = info.get("rot_bin")
+            active_rot_deg = info.get("rot_deg")
+            active_rot_label = info.get("rot_label")
 
             cell_str = f" [Cell {active_cell}]" if active_cell is not None else ""
             yaw_str = f" [{active_yaw_label}]" if active_yaw_label is not None else (
                 f" [Octant {active_yaw_bin} ({active_yaw_deg:.1f}°)]" if active_yaw_bin is not None else ""
             )
-            print(f"\n[Worker {args.worker_id}] >>> Starting Episode {ep_idx + 1}/{args.num_episodes}{cell_str}{yaw_str} (Attempt {attempt_idx})...")
+            rot_str = f" [{active_rot_label}]" if active_rot_label is not None else (
+                f" [RotBin {active_rot_bin} ({active_rot_deg:.1f}°)]" if active_rot_bin is not None else ""
+            )
+            print(f"\n[Worker {args.worker_id}] >>> Starting Episode {ep_idx + 1}/{args.num_episodes}{cell_str}{yaw_str}{rot_str} (Attempt {attempt_idx})...")
 
             ep_overhead_frames = []
             ep_wrist_frames = []
@@ -339,6 +563,13 @@ def main():
                     if brick_rand:
                         meta_record["yaw_label"] = brick_rand.get_yaw_bin_label(active_yaw_bin)
 
+                if active_rot_bin is not None:
+                    meta_record["rot_bin"] = int(active_rot_bin)
+                    if active_rot_deg is not None:
+                        meta_record["rot_deg"] = float(active_rot_deg)
+                    if brick_rand:
+                        meta_record["rot_label"] = brick_rand.get_rot_bin_label(active_rot_bin)
+
                 episodes_meta.append(meta_record)
 
                 global_frame_index += ep_length
@@ -351,6 +582,9 @@ def main():
                 if yaw_schedule is not None and active_yaw_bin is not None:
                     yaw_success_counts[active_yaw_bin] = yaw_success_counts.get(active_yaw_bin, 0) + 1
                     log_details.append(f"Octant {active_yaw_bin} ({active_yaw_deg:.1f}°): {yaw_success_counts[active_yaw_bin]} eps")
+                if rot_schedule is not None and active_rot_bin is not None:
+                    rot_success_counts[active_rot_bin] = rot_success_counts.get(active_rot_bin, 0) + 1
+                    log_details.append(f"RotBin {active_rot_bin} ({active_rot_deg:.0f}°): {rot_success_counts[active_rot_bin]} eps")
 
                 details_str = f" | {', '.join(log_details)}" if log_details else ""
                 print(f"  [Worker {args.worker_id}] [SUCCESS] Episode {ep_idx:06d} saved ({ep_length} frames){details_str} -> {parquet_path}")
@@ -420,6 +654,17 @@ def main():
                 for b in sorted_bins:
                     label = brick_rand.get_yaw_bin_label(b) if brick_rand else f"Octant {b}"
                     print(f"    - {label}: {yaw_success_counts.get(b, 0)} episodes")
+                print(f"=======================================================\n")
+
+            if (args.stratify_rot or args.target_xrot_bins is not None) and rot_success_counts:
+                from randomisation import LegoBrickRandomisation
+                brick_rand = next((r for r in env.randomizers if isinstance(r, LegoBrickRandomisation)), None)
+                print(f"=======================================================")
+                print(f"  [Worker {args.worker_id}] Stratified Rotation Summary:")
+                sorted_rot_bins = sorted(rot_success_counts.keys())
+                for b in sorted_rot_bins:
+                    label = brick_rand.get_rot_bin_label(b) if brick_rand else f"RotBin {b}"
+                    print(f"    - {label}: {rot_success_counts.get(b, 0)} episodes")
                 print(f"=======================================================\n")
 
         env.close()

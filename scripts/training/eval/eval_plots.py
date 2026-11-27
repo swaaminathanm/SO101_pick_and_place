@@ -12,7 +12,10 @@ import datetime
 import numpy as np
 
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(os.path.dirname(CURRENT_DIR))
+p = CURRENT_DIR
+while p != "/" and not os.path.exists(os.path.join(p, "run.sh")):
+    p = os.path.dirname(p)
+PROJECT_ROOT = p
 
 JOINT_NAMES = [
     "Shoulder Pan",
@@ -209,7 +212,9 @@ def plot_spatial_heatmap(
     grid_cells_y: int,
     output_dir: str = "eval_plots",
     mode: str = "shadow_controller",
-) -> str:
+    save_png: bool = True,
+    return_fig: bool = False,
+):
     """
     Plots a 2D spatial evaluation heatmap across tabletop grid cells:
       - Left: Success Rate (%) heatmap
@@ -220,9 +225,10 @@ def plot_spatial_heatmap(
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    if not os.path.isabs(output_dir):
-        output_dir = os.path.join(PROJECT_ROOT, output_dir)
-    os.makedirs(output_dir, exist_ok=True)
+    if save_png:
+        if not os.path.isabs(output_dir):
+            output_dir = os.path.join(PROJECT_ROOT, output_dir)
+        os.makedirs(output_dir, exist_ok=True)
 
     nx = grid_cells_x
     ny = grid_cells_y
@@ -319,12 +325,17 @@ def plot_spatial_heatmap(
             )
 
     plt.tight_layout()
-    filename = f"spatial_heatmap_{mode}_{dt_filename}.png"
-    filepath = os.path.join(output_dir, filename)
-    plt.savefig(filepath, dpi=150, bbox_inches="tight")
-    plt.close(fig)
+    filepath = None
+    if save_png:
+        filename = f"spatial_heatmap_{mode}_{dt_filename}.png"
+        filepath = os.path.join(output_dir, filename)
+        plt.savefig(filepath, dpi=150, bbox_inches="tight")
+        print(f"\n  [Heatmap Saved] Spatial evaluation heatmap saved to: {filepath}")
 
-    print(f"\n  [Heatmap Saved] Spatial evaluation heatmap saved to: {filepath}")
+    if return_fig:
+        return fig, filepath
+
+    plt.close(fig)
     return filepath
 
 
@@ -333,7 +344,9 @@ def plot_yaw_heatmap(
     num_yaw_bins: int = 8,
     output_dir: str = "eval_plots",
     mode: str = "shadow_controller",
-) -> str:
+    save_png: bool = True,
+    return_fig: bool = False,
+):
     """
     Plots a dual-panel evaluation visualization across tabletop yaw octants:
       - Left: Polar compass heatmap of Success Rate (%) across the 8 sectors (0° to 360°)
@@ -343,9 +356,10 @@ def plot_yaw_heatmap(
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    if not os.path.isabs(output_dir):
-        output_dir = os.path.join(PROJECT_ROOT, output_dir)
-    os.makedirs(output_dir, exist_ok=True)
+    if save_png:
+        if not os.path.isabs(output_dir):
+            output_dir = os.path.join(PROJECT_ROOT, output_dir)
+        os.makedirs(output_dir, exist_ok=True)
 
     octant_names = [
         "East (0°-45°)",
@@ -465,10 +479,223 @@ def plot_yaw_heatmap(
             ax2.text(w + 0.05, rect.get_y() + rect.get_height()/2, f"{w:.1f}°", va="center", fontsize=8, color="#2980b9")
 
     plt.tight_layout()
-    filename = f"yaw_heatmap_{mode}_{dt_filename}.png"
-    filepath = os.path.join(output_dir, filename)
-    plt.savefig(filepath, dpi=150, bbox_inches="tight")
-    plt.close(fig)
+    filepath = None
+    if save_png:
+        filename = f"yaw_heatmap_{mode}_{dt_filename}.png"
+        filepath = os.path.join(output_dir, filename)
+        plt.savefig(filepath, dpi=150, bbox_inches="tight")
+        print(f"\n  [Heatmap Saved] Yaw rotation evaluation heatmap saved to: {filepath}")
 
-    print(f"\n  [Heatmap Saved] Yaw rotation evaluation heatmap saved to: {filepath}")
+    if return_fig:
+        return fig, filepath
+
+    plt.close(fig)
+    return filepath
+
+
+def plot_rot_heatmap(
+    rot_stats: dict,
+    rot_labels: dict | None = None,
+    output_dir: str = "eval_plots",
+    mode: str = "shadow_controller",
+    save_png: bool = True,
+    return_fig: bool = False,
+):
+    """
+    Plots a dual-panel evaluation visualization across discrete brick rotation bins (e.g. 0°, 90°, 180°, 270°):
+      - Left: Categorical Bar Heatmap of Success Rate (%) across the rotation bins
+      - Right: Bar chart of Gripper 3D Position Error (cm) and Shadow Divergence MAE (deg)
+    """
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    if save_png:
+        if not os.path.isabs(output_dir):
+            output_dir = os.path.join(PROJECT_ROOT, output_dir)
+        os.makedirs(output_dir, exist_ok=True)
+
+    sorted_bins = sorted(rot_stats.keys())
+    num_bins = len(sorted_bins)
+
+    default_labels = {
+        0: "Bin 0 (0° | Flat Studs-Up)",
+        1: "Bin 1 (90° | Right-Side)",
+        2: "Bin 2 (180° | Inverted Flip)",
+        3: "Bin 3 (270° | Left-Side)",
+    }
+
+    labels = []
+    rates = []
+    ee_errs = []
+    maes_deg = []
+    trials_list = []
+    succ_list = []
+
+    for b in sorted_bins:
+        data = rot_stats.get(b, {"trials": 0, "successes": 0, "ee_errs": [], "maes": []})
+        t = data["trials"]
+        s = data["successes"]
+        rate = (s / t * 100.0) if t > 0 else 0.0
+        ee = float(np.mean(data["ee_errs"])) if len(data["ee_errs"]) > 0 else 0.0
+        mae_deg = float(np.degrees(np.mean(data["maes"]))) if len(data["maes"]) > 0 else 0.0
+
+        lbl = (
+            rot_labels.get(b)
+            if (rot_labels and b in rot_labels)
+            else default_labels.get(b, f"Bin {b}")
+        )
+        labels.append(lbl)
+        rates.append(rate)
+        ee_errs.append(ee)
+        maes_deg.append(mae_deg)
+        trials_list.append(t)
+        succ_list.append(s)
+
+    fig = plt.figure(figsize=(15, 6), dpi=150)
+    fig.patch.set_facecolor("#fafafa")
+
+    now = datetime.datetime.now()
+    dt_title = now.strftime("%Y-%m-%d %H:%M:%S")
+    dt_filename = now.strftime("%Y%m%d_%H%M%S")
+
+    fig.suptitle(
+        f"SO-101 Stratified Rotation Evaluation Heatmap (X-Axis / Resting Faces)\nMode: {mode.replace('_', ' ').upper()} | {dt_title}",
+        fontsize=13,
+        fontweight="bold",
+        y=0.98,
+    )
+
+    cmap = plt.get_cmap("RdYlGn")
+    norm_colors = [cmap(r / 100.0) for r in rates]
+
+    # Subplot 1: Success Rate Bar Heatmap
+    ax1 = fig.add_subplot(1, 2, 1)
+    y_pos = np.arange(num_bins)
+    bars1 = ax1.barh(y_pos, rates, color=norm_colors, edgecolor="#333333", height=0.55, linewidth=1.2, alpha=0.9)
+
+    ax1.set_yticks(y_pos)
+    ax1.set_yticklabels(labels, fontsize=10, fontweight="bold")
+    ax1.invert_yaxis()
+    ax1.set_xlim(0, 115)
+    ax1.set_xticks([0, 25, 50, 75, 100])
+    ax1.set_xticklabels(["0%", "25%", "50%", "75%", "100%"], fontsize=9)
+    ax1.set_xlabel("Task Success Rate (%)", fontsize=10, fontweight="bold")
+    ax1.set_title("Success Rate by Rotation Bin", fontsize=11, fontweight="bold", pad=10)
+    ax1.grid(True, linestyle="--", alpha=0.5, axis="x")
+
+    for i, (b, r, s, t) in enumerate(zip(bars1, rates, succ_list, trials_list)):
+        w = b.get_width()
+        text_str = f" {r:.1f}% ({s}/{t})"
+        ax1.text(w + 1.5, b.get_y() + b.get_height() / 2, text_str, va="center", fontsize=9.5, fontweight="bold", color="#222")
+
+    # Subplot 2: Kinematic Error Metrics per Rotation Bin
+    ax2 = fig.add_subplot(1, 2, 2)
+    bar_width = 0.35
+
+    rects1 = ax2.barh(y_pos - bar_width / 2, ee_errs, bar_width, label="Gripper 3D Error (cm)", color="#e67e22", alpha=0.9, edgecolor="#333")
+    rects2 = ax2.barh(y_pos + bar_width / 2, maes_deg, bar_width, label="Joint MAE (deg)", color="#3498db", alpha=0.9, edgecolor="#333")
+
+    ax2.set_yticks(y_pos)
+    ax2.set_yticklabels(labels, fontsize=9.5)
+    ax2.invert_yaxis()
+    ax2.set_xlabel("Error Magnitude", fontsize=10, fontweight="bold")
+    ax2.set_title("Kinematic Error Metrics per Rotation Bin", fontsize=11, fontweight="bold", pad=10)
+    ax2.grid(True, linestyle="--", alpha=0.5, axis="x")
+    ax2.legend(loc="lower right", fontsize=9)
+
+    for rect in rects1:
+        w = rect.get_width()
+        if w > 0:
+            ax2.text(w + 0.05, rect.get_y() + rect.get_height() / 2, f"{w:.2f} cm", va="center", fontsize=8, color="#d35400")
+
+    for rect in rects2:
+        w = rect.get_width()
+        if w > 0:
+            ax2.text(w + 0.05, rect.get_y() + rect.get_height() / 2, f"{w:.1f}°", va="center", fontsize=8, color="#2980b9")
+
+    plt.tight_layout()
+    filepath = None
+    if save_png:
+        filename = f"rot_heatmap_{mode}_{dt_filename}.png"
+        filepath = os.path.join(output_dir, filename)
+        plt.savefig(filepath, dpi=150, bbox_inches="tight")
+        print(f"\n  [Heatmap Saved] Rotation evaluation heatmap saved to: {filepath}")
+
+    if return_fig:
+        return fig, filepath
+
+    plt.close(fig)
+    return filepath
+
+
+def plot_random_eval_summary(
+    episode_results: list[dict],
+    mode: str = "shadow_controller",
+    output_dir: str = "eval_plots",
+    save_png: bool = False,
+    return_fig: bool = True,
+):
+    """
+    Plots per-episode Joint MAE (deg) and Gripper 3D Error (cm) colored by outcome
+    for randomized domain evaluation, suitable for TensorBoard logging.
+    """
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    if save_png:
+        if not os.path.isabs(output_dir):
+            output_dir = os.path.join(PROJECT_ROOT, output_dir)
+        os.makedirs(output_dir, exist_ok=True)
+
+    episodes = [r["episode"] for r in episode_results]
+    maes_deg = [r["mae_deg"] for r in episode_results]
+    ee_errs = [r["ee_err_cm"] for r in episode_results]
+    successes = [r["success"] for r in episode_results]
+    colors = ["#27ae60" if s else "#e74c3c" for s in successes]
+
+    succ_count = sum(1 for s in successes if s)
+    total = max(1, len(successes))
+    rate = 100.0 * succ_count / total
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5), dpi=150)
+    fig.patch.set_facecolor("#fafafa")
+    now = datetime.datetime.now()
+
+    fig.suptitle(
+        f"SO-101 Randomized Evaluation Summary — Success: {rate:.1f}% ({succ_count}/{total})\n"
+        f"Mode: {mode.replace('_', ' ').upper()} | {now.strftime('%Y-%m-%d %H:%M:%S')}",
+        fontsize=13,
+        fontweight="bold",
+        y=0.98,
+    )
+
+    x = np.arange(len(episodes))
+    ax1.bar(x, maes_deg, color=colors, edgecolor="#333", alpha=0.88)
+    ax1.set_xticks(x)
+    ax1.set_xticklabels([f"Ep{e}" for e in episodes], fontsize=8, rotation=45 if len(episodes) > 10 else 0)
+    ax1.set_ylabel("Mean Joint MAE (deg)", fontweight="bold")
+    ax1.set_title("Per-Episode Joint MAE (Green=Success, Red=Fail)", fontweight="bold")
+    ax1.grid(True, linestyle="--", alpha=0.5, axis="y")
+
+    ax2.bar(x, ee_errs, color=colors, edgecolor="#333", alpha=0.88)
+    ax2.set_xticks(x)
+    ax2.set_xticklabels([f"Ep{e}" for e in episodes], fontsize=8, rotation=45 if len(episodes) > 10 else 0)
+    ax2.set_ylabel("Mean Gripper 3D Error (cm)", fontweight="bold")
+    ax2.set_title("Per-Episode Gripper Error (Green=Success, Red=Fail)", fontweight="bold")
+    ax2.grid(True, linestyle="--", alpha=0.5, axis="y")
+
+    plt.tight_layout()
+    filepath = None
+    if save_png:
+        dt_filename = now.strftime("%Y%m%d_%H%M%S")
+        filepath = os.path.join(output_dir, f"random_summary_{mode}_{dt_filename}.png")
+        plt.savefig(filepath, dpi=150, bbox_inches="tight")
+        print(f"\n  [Plot Saved] Random evaluation summary saved to: {filepath}")
+
+    if return_fig:
+        return fig, filepath
+
+    plt.close(fig)
     return filepath

@@ -68,6 +68,7 @@ class LegoBrickRandomisation:
         grid_cells_y: int = 3,
         stratify_yaw: bool = False,
         num_yaw_bins: int = 8,
+        stratify_rot: bool = False,
     ):
         self.brick_prim_path = brick_prim_path
         self.rigid_prim = rigid_prim
@@ -108,6 +109,12 @@ class LegoBrickRandomisation:
         self._current_yaw_bin = 0
         self.last_yaw_bin: Optional[int] = None
         self.last_yaw_deg: Optional[float] = None
+
+        # Discrete rotation bin stratification (e.g. X-axis resting faces 0°, 90°, 180°, 270°)
+        self.stratify_rot = stratify_rot
+        self._current_rot_bin = 0
+        self.last_rot_bin: Optional[int] = None
+        self.last_rot_deg: Optional[float] = None
 
         # Centroid planar bounds match pos bounds directly:
         self._center_min = self.pos_min
@@ -185,6 +192,21 @@ class LegoBrickRandomisation:
         semantic = octant_names[k] if (self.num_yaw_bins == 8 and k < len(octant_names)) else f"Bin{k}"
         return f"Octant {k} ({y_min:.0f}°- {y_max:.0f}° | {semantic})"
 
+    def get_rot_bin_label(self, rot_bin: int) -> str:
+        """Returns human-readable semantic label for discrete rotation bin."""
+        if not self.x_rot_choices:
+            return f"RotBin {rot_bin}"
+        k = int(rot_bin) % len(self.x_rot_choices)
+        angle = self.x_rot_choices[k]
+        face_names = {
+            0.0: "Studs-Up (0° Flat)",
+            90.0: "Right-Side (90° Tilt)",
+            180.0: "Inverted (180° Flip)",
+            270.0: "Left-Side (270° Tilt)",
+        }
+        face = face_names.get(float(angle), f"X-Rot {angle:.0f}°")
+        return f"Bin {k} ({angle:.0f}° | {face})"
+
     def _resolve_shader_path(self) -> None:
         """Finds the OmniPBR Shader prim containing inputs:diffuse_color_constant."""
         if self.shader_prim_path is not None:
@@ -247,6 +269,7 @@ class LegoBrickRandomisation:
         self,
         cell_idx: Optional[int] = None,
         yaw_bin: Optional[int] = None,
+        rot_bin: Optional[int] = None,
     ) -> None:
         """
         Performs domain randomization using direct math and prim updates:
@@ -290,8 +313,20 @@ class LegoBrickRandomisation:
             x = float((self.pos_min[0] + self.pos_max[0]) / 2.0)
             y = float((self.pos_min[1] + self.pos_max[1]) / 2.0)
 
-        # 2. Sample orientation using pitch Y resting faces and tabletop yaw Z
-        roll_x = float(np.random.choice(self.x_rot_choices))
+        # 2. Sample orientation using pitch Y resting faces, roll X, and tabletop yaw Z
+        if self.stratify_rot or rot_bin is not None:
+            if rot_bin is None:
+                target_rot = self._current_rot_bin
+                self._current_rot_bin = (self._current_rot_bin + 1) % len(self.x_rot_choices)
+            else:
+                target_rot = int(rot_bin) % len(self.x_rot_choices)
+            self.last_rot_bin = target_rot
+            roll_x = float(self.x_rot_choices[target_rot])
+        else:
+            self.last_rot_bin = None
+            roll_x = float(np.random.choice(self.x_rot_choices))
+
+        self.last_rot_deg = roll_x
         pitch_y = float(np.random.choice(self.y_rot_choices))
 
         if self.stratify_yaw:
