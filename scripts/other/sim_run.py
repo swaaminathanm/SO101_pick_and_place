@@ -33,8 +33,10 @@ parser.add_argument("--stratify-pos", dest="stratify_pos", action="store_true", 
 parser.add_argument("--no-stratify-pos", dest="stratify_pos", action="store_false", help="Disable cell-based grid stratification")
 parser.add_argument("--grid-cells-x", type=int, default=3, help="Grid cells along X axis (default: 3)")
 parser.add_argument("--grid-cells-y", type=int, default=3, help="Grid cells along Y axis (default: 3)")
-parser.add_argument("--debug-draw", dest="debug_draw", action="store_true", default=True, help="Enable debug draw lines in viewport (default: True)")
-parser.add_argument("--no-debug-draw", dest="debug_draw", action="store_false", help="Disable debug draw lines in viewport")
+parser.add_argument("--target-cells", "--cells", type=int, nargs="+", default=None,
+                    help="Specific 0-based grid cells to cycle through, e.g. 2 5 6 (default: all cells)")
+parser.add_argument("--debug-draw", dest="debug_draw", action="store_true", default=True, help="Draw brick cell grid and bin bounding box in the viewport (default: True)")
+parser.add_argument("--no-debug-draw", dest="debug_draw", action="store_false", help="Disable brick and bin debug draw lines")
 parser.add_argument("--preview", dest="save_preview", action="store_true", default=True, help="Save live camera preview images (default: True)")
 parser.add_argument("--no-preview", dest="save_preview", action="store_false", help="Disable saving live camera preview images")
 parser.add_argument("--preview-interval", type=int, default=30, help="Interval in control steps to save preview images (default: 30)")
@@ -45,6 +47,17 @@ if "-h" in sys.argv or "--help" in sys.argv:
     sys.exit(0)
 
 args, _ = parser.parse_known_args()
+
+if args.target_cells:
+    total_cells = args.grid_cells_x * args.grid_cells_y
+    invalid = [c for c in args.target_cells if not (0 <= c < total_cells)]
+    if invalid:
+        parser.error(
+            f"--target-cells {invalid} out of range: valid indices are "
+            f"0..{total_cells - 1} for a {args.grid_cells_x}x{args.grid_cells_y} grid."
+        )
+    if not args.randomize:
+        parser.error("--target-cells requires domain randomization (remove --no-randomize).")
 
 # Initialize Isaac Sim SimulationApp
 from isaacsim import SimulationApp
@@ -75,14 +88,19 @@ def save_preview(image_array: np.ndarray, file_path: str):
 
 
 def main():
+    has_target_cells = args.target_cells is not None
+    effective_randomize_pos = args.randomize_brick_pos or has_target_cells
+    effective_stratify_pos = args.stratify_pos or has_target_cells
     print(f"\n[SO-101] Initializing simulation via Gymnasium environment...")
     print(f"  Headless:       {args.headless}")
     print(f"  Cameras:        {not args.no_cameras}")
     print(f"  Decimation:     {args.decimation} (Control Freq: {60 // args.decimation} Hz)")
     print(f"  Max Steps:      {args.max_steps}")
-    print(f"  Randomize:      {args.randomize} (Rot: {args.brick_rot}, Pos: {args.randomize_brick_pos}, Bin: {args.randomize_bin}, Light: {args.randomize_lighting}, Color: {args.randomize_color})")
-    print(f"  Stratify Pos:   {args.stratify_pos} (Grid: {args.grid_cells_x}x{args.grid_cells_y} = {args.grid_cells_x * args.grid_cells_y} cells)")
-    print(f"  Debug Draw:     {args.debug_draw}")
+    print(f"  Randomize:      {args.randomize} (Rot: {args.brick_rot}, Pos: {effective_randomize_pos}, Bin: {args.randomize_bin}, Light: {args.randomize_lighting}, Color: {args.randomize_color})")
+    print(f"  Stratify Pos:   {effective_stratify_pos} (Grid: {args.grid_cells_x}x{args.grid_cells_y} = {args.grid_cells_x * args.grid_cells_y} cells)")
+    print(f"  Target Cells:   {args.target_cells if args.target_cells else 'all'}")
+    print(f"  Debug Draw:     {args.debug_draw} (brick cells + bin)")
+    print(f"  Bin Debug:      {args.debug_draw and args.randomize_bin} (requires randomize_bin)")
 
     # 1. Instantiate Gymnasium Environment
     env = SO101LegoPickPlaceGymEnv(
@@ -95,10 +113,10 @@ def main():
         randomize_color=args.randomize_color,
         randomize_bin=args.randomize_bin,
         randomize_lighting=args.randomize_lighting,
-        randomize_brick_pos=args.randomize_brick_pos,
+        randomize_brick_pos=effective_randomize_pos,
         enable_cameras=not args.no_cameras,
         debug_draw=args.debug_draw,
-        stratify_brick_pos=args.stratify_pos,
+        stratify_brick_pos=effective_stratify_pos,
         grid_cells_x=args.grid_cells_x,
         grid_cells_y=args.grid_cells_y,
     )
@@ -109,7 +127,6 @@ def main():
         world_interface=env.world_interface,
         robot_prim_path=ROBOT_PRIM_PATH,
         half_width=getattr(env.sim_env, "half_width", None),
-        gripper_max_effort=0.5,
     )
     controller.initialize()
     controller._PHYSICS_DT = (1.0 / 60.0) * env.decimation
@@ -138,6 +155,8 @@ def main():
 
             print(f"\n>>> [SO-101] Starting Episode {episode_idx}...")
             reset_options = {"episode_id": episode_idx}
+            if args.target_cells:
+                reset_options["cell_idx"] = args.target_cells[(episode_idx - 1) % len(args.target_cells)]
             reset_seed = (args.seed + episode_idx - 1) if args.seed is not None else None
             obs, info = env.reset(seed=reset_seed, options=reset_options)
             controller.reset(episode_id=episode_idx)

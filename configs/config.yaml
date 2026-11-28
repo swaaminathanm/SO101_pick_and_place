@@ -1,8 +1,4 @@
-defaults:
-  - _self_
-  - stage: stage1
-
-# Experiment name (overridden by stage/*.yaml or CLI `exp_name=...`)
+# Experiment name (override via CLI `exp_name=...`)
 exp_name: "default_exp"
 
 # Prevent Hydra from changing current working directory
@@ -17,10 +13,10 @@ dataset:
 
 training:
   output_dir: "checkpoints/${exp_name}"
-  tensorboard_dir: "runs/${exp_name}"
   epochs: 60
   batch_size: 32
   lr: 1e-4
   chunk_size: 50
   kl_weight: 10.0
+  keep_best_loss: false
   checkpoint: null

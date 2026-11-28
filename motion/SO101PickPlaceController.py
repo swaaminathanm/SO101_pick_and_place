@@ -24,7 +24,7 @@ class PickPlacePhase(IntEnum):
       - LOWER_DOWNWARD_TO_GRASP (4): Lowers gripper vertically down to brick center height.
       - GRASP (5): Closes gripper jaw firmly onto the brick.
       - MOVE_TO_BIN (6): Navigates smoothly to hover on top of the bin center (+Z).
-      - HOLD (7): Holds the grasped object steady above the bin center for stability before release.
+      - DESCEND (7): Lowers the grasped brick from the hover down into the bin opening.
       - DROP (8): Opens gripper jaw to release the brick into the bin.
       - RETRACT_HOME (9): Returns the robot arm to its default home posture [0, 0, 0, 0, 0].
     """
@@ -34,7 +34,7 @@ class PickPlacePhase(IntEnum):
     LOWER_DOWNWARD_TO_GRASP = 4
     GRASP = 5
     MOVE_TO_BIN = 6
-    HOLD = 7
+    DESCEND = 7
     DROP = 8
     RETRACT_HOME = 9
 
@@ -45,11 +45,17 @@ class SO101PickPlaceController:
 
     # Gripper limits in radians: -10 deg close (-0.1745 rad), 100 deg open
     _OPEN_POS: float = 1.2
-    _CLOSED_POS: float = -0.13
+    _CLOSED_POS: float = -0.10
 
     _PRE_GRASP_OFFSET_Z: float = 0.08   # 8 cm above brick
     _BIN_OFFSET_Z: float = 0.20         # 20 cm vertical offset (+Z) on top of bin center
-    _MIN_STEPS: int = 30                # Minimum frames before declaring convergence
+    _DESCEND_OFFSET_Z: float = 0.06     # release height above the bin center (after descending)
+    # Phase dwells (control steps @ 30 Hz). Moving phases advance on joint
+    # convergence; these floors only guarantee a minimum settle time.
+    _START_STEPS: int = 1               # INITIAL_POSITION: arm is already at the target
+    _MOTION_STEPS: int = 3              # MOVE_ON_TOP / ORIENT / LOWER / MOVE_TO_BIN / RETRACT
+    _GRASP_STEPS: int = 15              # jaw closing dwell before lifting
+    _RELEASE_STEPS: int = 10            # jaw opening time
     _JOINT_CONVERGE_THRESH: float = 0.05 # 0.05 rad (~2.8 deg) tracking error
     _PHYSICS_DT: float = 1.0 / 60.0
 
@@ -61,8 +67,9 @@ class SO101PickPlaceController:
         robot_prim_path: str = "/World/so101",
         half_width: float | None = None,
         closed_pos: float = _CLOSED_POS,
-        gripper_max_effort: float = 0.5,
+        gripper_max_effort: float = 0.3,
         bin_offset_z: float | None = None,
+        descend_offset_z: float | None = None,
     ):
         self._articulation = articulation
         self._world_interface = world_interface
@@ -71,6 +78,9 @@ class SO101PickPlaceController:
         self._gripper_max_effort = float(gripper_max_effort)
         self._bin_offset_z = (
             float(bin_offset_z) if bin_offset_z is not None else self._BIN_OFFSET_Z
+        )
+        self._descend_offset_z = (
+            float(descend_offset_z) if descend_offset_z is not None else self._DESCEND_OFFSET_Z
         )
 
         if config_dir is None:
@@ -94,7 +104,7 @@ class SO101PickPlaceController:
             PickPlacePhase.LOWER_DOWNWARD_TO_GRASP: False,
             PickPlacePhase.GRASP: False,
             PickPlacePhase.MOVE_TO_BIN: False,
-            PickPlacePhase.HOLD: False,
+            PickPlacePhase.DESCEND: False,
             PickPlacePhase.DROP: False,
             PickPlacePhase.RETRACT_HOME: False,
         }
@@ -187,7 +197,7 @@ class SO101PickPlaceController:
             PickPlacePhase.LOWER_DOWNWARD_TO_GRASP: False,
             PickPlacePhase.GRASP: False,
             PickPlacePhase.MOVE_TO_BIN: False,
-            PickPlacePhase.HOLD: False,
+            PickPlacePhase.DESCEND: False,
             PickPlacePhase.DROP: False,
             PickPlacePhase.RETRACT_HOME: False,
         }
@@ -325,7 +335,7 @@ class SO101PickPlaceController:
         joint_err = self.get_joint_error(target_joints)
         curr_arm = self.get_arm_positions()
 
-        if (self._step >= 25 and joint_err < 0.06) or self._step >= 35:
+        if (self._step >= self._START_STEPS and joint_err < 0.06) or self._step >= 15:
             self._phase_converged[PickPlacePhase.INITIAL_POSITION] = True
             print(f">>> [Episode {self._episode_id} | {self._phase.name} CONVERGED at Step {self._step}!] Gripper oriented downward at initial position.")
             print(f"    Joint positions: {np.round(curr_arm, 3)} (joint error: {joint_err:.4f} rad)")
@@ -369,7 +379,7 @@ class SO101PickPlaceController:
 
         if des_pos is not None:
             joint_err = self.get_joint_error(des_pos)
-            if self._step >= 25 and joint_err < self._JOINT_CONVERGE_THRESH:
+            if self._step >= self._MOTION_STEPS and joint_err < self._JOINT_CONVERGE_THRESH:
                 self._phase_converged[PickPlacePhase.MOVE_ON_TOP_OF_BRICK] = True
                 print(f">>> [Episode {self._episode_id} | {self._phase.name} CONVERGED at Step {self._step}!] Gripper reached top of brick.")
                 print(f"    >>> Transitioning to Phase: {PickPlacePhase.ORIENT_TO_BRICK_POS.name} (Orienting to brick position)...\n")
@@ -412,7 +422,7 @@ class SO101PickPlaceController:
             joint_err = self.get_joint_error(des_pos)
             curr_arm = self.get_arm_positions()
 
-            if self._step >= 25 and joint_err < self._JOINT_CONVERGE_THRESH and not self.is_phase_converged(PickPlacePhase.ORIENT_TO_BRICK_POS):
+            if self._step >= self._MOTION_STEPS and joint_err < self._JOINT_CONVERGE_THRESH and not self.is_phase_converged(PickPlacePhase.ORIENT_TO_BRICK_POS):
                 self._phase_converged[PickPlacePhase.ORIENT_TO_BRICK_POS] = True
                 print(f">>> [Episode {self._episode_id} | {self._phase.name} CONVERGED at Step {self._step}!] Gripper oriented to brick grasp target!")
                 print(f"    Joint positions: {np.round(curr_arm, 3)} (joint error: {joint_err:.4f} rad)")
@@ -457,7 +467,7 @@ class SO101PickPlaceController:
             joint_err = self.get_joint_error(des_pos)
             curr_arm = self.get_arm_positions()
 
-            if self._step >= 25 and joint_err < self._JOINT_CONVERGE_THRESH and not self.is_phase_converged(PickPlacePhase.LOWER_DOWNWARD_TO_GRASP):
+            if self._step >= self._MOTION_STEPS and joint_err < self._JOINT_CONVERGE_THRESH and not self.is_phase_converged(PickPlacePhase.LOWER_DOWNWARD_TO_GRASP):
                 self._phase_converged[PickPlacePhase.LOWER_DOWNWARD_TO_GRASP] = True
                 print(f">>> [Episode {self._episode_id} | {self._phase.name} CONVERGED at Step {self._step}!] Gripper lowered to center position!")
                 print(f"    Joint positions: {np.round(curr_arm, 3)} (joint error: {joint_err:.4f} rad)")
@@ -494,9 +504,9 @@ class SO101PickPlaceController:
         )
         grip_angle = float(dofs_np.flatten()[self._finger_idx]) if self._finger_idx is not None else 0.0
 
-        # Wait the full 25 frames regardless of jaw angle so thin brick faces (e.g. 11.35 mm side grasps)
-        # do not exit GRASP early and trigger premature lifting before firm contact settles.
-        if self._step >= 25 and not self.is_phase_converged(PickPlacePhase.GRASP):
+        # Fixed dwell (no jaw-angle early exit) so thin faces (e.g. 11.35 mm side
+        # grasps) do not lift before contact settles.
+        if self._step >= self._GRASP_STEPS and not self.is_phase_converged(PickPlacePhase.GRASP):
             self._phase_converged[PickPlacePhase.GRASP] = True
             print(f">>> [Episode {self._episode_id} | {self._phase.name} CONVERGED at Step {self._step}!] Object firmly gripped!")
             print(f"    Gripper joint angle: {np.degrees(grip_angle):.1f} deg ({grip_angle:.3f} rad)")
@@ -506,39 +516,6 @@ class SO101PickPlaceController:
             self._t = 0.0
         elif self._step % 10 == 0 and not self.is_phase_converged(PickPlacePhase.GRASP):
             print(f"  [Episode {self._episode_id} | {self._phase.name} Step {self._step:2d}] Gripper closing... Angle: {np.degrees(grip_angle):.1f} deg")
-
-    def _step_hold(self) -> None:
-        """
-        Phase HOLD (7):
-        Holds the grasped object steady above the bin center for stability before release.
-        """
-        if self._step == 0:
-            print(f"==================== [Episode {self._episode_id} | Phase: {self._phase.name}] ====================")
-            print(f"  Target:            Holding steady above bin center")
-            print(f"  Gripper Jaw State: CLOSED ({np.degrees(self._closed_pos):.1f} deg)")
-            print(f"========================================================================================\n")
-
-        # Keep gripper firmly closed around the object
-        self._set_gripper(self._closed_pos)
-
-        # Actively maintain position setpoint with controller
-        if self._current_setpoint is not None:
-            desired = self._controller.forward(self._estimated_state(), self._current_setpoint, self._t)
-            if desired is not None and desired.joints.positions is not None:
-                self._current_arm_target = np.asarray(desired.joints.positions).flatten()[:5].astype(np.float32)
-
-        self._t += self._PHYSICS_DT
-        self._step += 1
-
-        if self._step >= 30 and not self.is_phase_converged(PickPlacePhase.HOLD):
-            self._phase_converged[PickPlacePhase.HOLD] = True
-            print(f">>> [Episode {self._episode_id} | {self._phase.name} CONVERGED at Step {self._step}!] Held steady above bin.")
-            print(f"    >>> Transitioning to Phase: {PickPlacePhase.DROP.name} (Releasing object into bin)...\n")
-            self._phase = PickPlacePhase.DROP
-            self._step = 0
-            self._t = 0.0
-        elif self._step % 10 == 0 and not self.is_phase_converged(PickPlacePhase.HOLD):
-            print(f"  [Episode {self._episode_id} | {self._phase.name} Step {self._step:2d}] Holding object above bin... Arm: {np.round(self.get_arm_positions(), 2)}")
 
     def _step_move_to_bin(self, bin_pos: np.ndarray | None = None) -> None:
         """
@@ -591,16 +568,79 @@ class SO101PickPlaceController:
             joint_err = self.get_joint_error(des_pos)
             curr_arm = self.get_arm_positions()
 
-            if self._step >= 25 and joint_err < self._JOINT_CONVERGE_THRESH and not self.is_phase_converged(PickPlacePhase.MOVE_TO_BIN):
+            if self._step >= self._MOTION_STEPS and joint_err < self._JOINT_CONVERGE_THRESH and not self.is_phase_converged(PickPlacePhase.MOVE_TO_BIN):
                 self._phase_converged[PickPlacePhase.MOVE_TO_BIN] = True
                 print(f">>> [Episode {self._episode_id} | {self._phase.name} CONVERGED at Step {self._step}!] End-effector moved to bin center successfully!")
                 print(f"    Joint positions: {np.round(curr_arm, 3)} (joint error: {joint_err:.4f} rad)")
-                print(f"    >>> Transitioning to Phase: {PickPlacePhase.HOLD.name} (Holding object steady above bin)...\n")
-                self._phase = PickPlacePhase.HOLD
+                print(f"    >>> Transitioning to Phase: {PickPlacePhase.DESCEND.name} (Lowering into the bin)...\n")
+                self._phase = PickPlacePhase.DESCEND
                 self._step = 0
                 self._t = 0.0
             elif self._step % 10 == 0 and not self.is_phase_converged(PickPlacePhase.MOVE_TO_BIN):
                 print(f"  [Episode {self._episode_id} | {self._phase.name} Step {self._step:2d}] Moving on top of bin center... Joint error: {joint_err:.3f} rad | Arm: {np.round(curr_arm, 2)}")
+
+    def _step_descend(self, bin_pos: np.ndarray | None = None) -> None:
+        """
+        Phase DESCEND (7):
+        Lowers the grasped object from the bin hover down to the release height,
+        keeping the grasp orientation, so the brick is dropped into the bin
+        rather than from 20 cm above it.
+        """
+        if bin_pos is None:
+            bin_pos = np.array([0.25, 0.12, 0.05], dtype=np.float32)
+
+        bin_center = np.asarray(bin_pos, dtype=np.float32).flatten()[:3]
+        target_pos = np.array(
+            [bin_center[0], bin_center[1], bin_center[2] + self._descend_offset_z],
+            dtype=np.float32,
+        )
+
+        if self._grasp_q_target is not None:
+            q_target = self._grasp_q_target
+        else:
+            rot_down = R.from_euler("y", np.pi)
+            qx, qy, qz, qw = rot_down.as_quat()
+            q_target = np.array([qw, qx, qy, qz], dtype=np.float32)
+
+        if self._step == 0:
+            print(f"==================== [Episode {self._episode_id} | Phase: {self._phase.name}] ====================")
+            print(f"  Target:            Bin opening (+{self._descend_offset_z*100.0:.1f} cm above bin center)")
+            print(f"  Target Pose:       [{target_pos[0]:.4f}, {target_pos[1]:.4f}, {target_pos[2]:.4f}]")
+            print(f"  Gripper Jaw State: CLOSED ({np.degrees(self._closed_pos):.1f} deg)")
+            print(f"========================================================================================\n")
+
+            self._current_setpoint = self._make_setpoint(target_pos, q_target)
+
+            if not self._controller.reset(self._estimated_state(), self._current_setpoint, t=0.0):
+                raise RuntimeError("[SO101PickPlaceController] RmpFlowController reset failed.")
+            self._t = 0.0
+
+        # Keep holding the object while lowering
+        self._set_gripper(self._closed_pos)
+
+        desired = self._controller.forward(self._estimated_state(), self._current_setpoint, self._t)
+        des_pos = None
+        if desired is not None and desired.joints.positions is not None:
+            des_pos = np.asarray(desired.joints.positions).flatten()[:5]
+            self._current_arm_target = des_pos.astype(np.float32)
+
+        self._t += self._PHYSICS_DT
+        self._step += 1
+
+        if des_pos is not None:
+            joint_err = self.get_joint_error(des_pos)
+            curr_arm = self.get_arm_positions()
+
+            if self._step >= self._MOTION_STEPS and joint_err < self._JOINT_CONVERGE_THRESH and not self.is_phase_converged(PickPlacePhase.DESCEND):
+                self._phase_converged[PickPlacePhase.DESCEND] = True
+                print(f">>> [Episode {self._episode_id} | {self._phase.name} CONVERGED at Step {self._step}!] Brick lowered to the bin opening.")
+                print(f"    Joint positions: {np.round(curr_arm, 3)} (joint error: {joint_err:.4f} rad)")
+                print(f"    >>> Transitioning to Phase: {PickPlacePhase.DROP.name} (Releasing object into bin)...\n")
+                self._phase = PickPlacePhase.DROP
+                self._step = 0
+                self._t = 0.0
+            elif self._step % 10 == 0 and not self.is_phase_converged(PickPlacePhase.DESCEND):
+                print(f"  [Episode {self._episode_id} | {self._phase.name} Step {self._step:2d}] Lowering into bin... Joint error: {joint_err:.3f} rad | Arm: {np.round(curr_arm, 2)}")
 
     def _step_drop(self) -> None:
         """
@@ -618,7 +658,7 @@ class SO101PickPlaceController:
 
         self._step += 1
 
-        if self._step >= 25 and not self.is_phase_converged(PickPlacePhase.DROP):
+        if self._step >= self._RELEASE_STEPS and not self.is_phase_converged(PickPlacePhase.DROP):
             self._phase_converged[PickPlacePhase.DROP] = True
             print(f">>> [Episode {self._episode_id} | {self._phase.name} CONVERGED at Step {self._step}!] Object released successfully!")
             print(f"    >>> Transitioning to Phase: {PickPlacePhase.RETRACT_HOME.name} (Retracting to default home posture)...\n")
@@ -649,7 +689,7 @@ class SO101PickPlaceController:
         joint_err = self.get_joint_error(home_joints)
         curr_arm = self.get_arm_positions()
 
-        if self._step >= 30 and joint_err < self._JOINT_CONVERGE_THRESH and not self.is_phase_converged(PickPlacePhase.RETRACT_HOME):
+        if self._step >= self._MOTION_STEPS and joint_err < self._JOINT_CONVERGE_THRESH and not self.is_phase_converged(PickPlacePhase.RETRACT_HOME):
             self._phase_converged[PickPlacePhase.RETRACT_HOME] = True
             print(f">>> [Episode {self._episode_id} | {self._phase.name} CONVERGED at Step {self._step}!] Arm returned to default home posture!")
             print(f"    Joint positions: {np.round(curr_arm, 3)} (joint error: {joint_err:.4f} rad)")
@@ -694,8 +734,8 @@ class SO101PickPlaceController:
             self._step_grasp(brick_pos, brick_ori)
         elif self._phase == PickPlacePhase.MOVE_TO_BIN:
             self._step_move_to_bin(bin_pos)
-        elif self._phase == PickPlacePhase.HOLD:
-            self._step_hold()
+        elif self._phase == PickPlacePhase.DESCEND:
+            self._step_descend(bin_pos)
         elif self._phase == PickPlacePhase.DROP:
             self._step_drop()
         elif self._phase == PickPlacePhase.RETRACT_HOME:

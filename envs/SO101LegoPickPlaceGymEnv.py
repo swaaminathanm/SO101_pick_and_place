@@ -194,7 +194,9 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
 
             # 2. Bin Randomizer
             if self.randomize_bin:
-                self.randomizers.append(BinRandomisation(bin_prim_path=BIN_PRIM_PATH))
+                self.randomizers.append(
+                    BinRandomisation(bin_prim_path=BIN_PRIM_PATH, debug_draw=self.debug_draw)
+                )
 
             # 3. Tabletop Lighting Randomizer
             if self.randomize_lighting:

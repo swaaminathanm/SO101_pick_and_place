@@ -6,11 +6,11 @@ Provides unified configuration management for training the ACT policy on an
 existing demonstration dataset.
 
 Usage Examples:
-  # Run training with default config (stage1):
-  ./run.sh scripts/training/training_workflow.py
+  # Run training with default config:
+  ./run.sh scripts/training/training_workflow.py exp_name=my_exp
 
-  # Train a specific stage / experiment:
-  ./run.sh scripts/training/training_workflow.py stage=stage4 dataset.output_dir=dataset/raw/brick_xrot
+  # Train an experiment on a custom dataset:
+  ./run.sh scripts/training/training_workflow.py exp_name=brick_xrot dataset.output_dir=dataset/raw/brick_xrot
 
   # Override any parameter on the fly without editing files:
   ./run.sh scripts/training/training_workflow.py exp_name=my_exp training.epochs=100 training.batch_size=32
@@ -35,19 +35,16 @@ if PROJECT_ROOT not in sys.path:
 
 def run_train_policy(cfg: DictConfig):
     """
-    Launches ACT policy training on the curriculum stage dataset.
+    Launches ACT policy training on the configured dataset.
     """
     exp_name = str(cfg.exp_name)
     dataset_dir = cfg.dataset.output_dir
     output_dir = cfg.training.output_dir
-    tb_dir = getattr(cfg.training, "tensorboard_dir", f"runs/{exp_name}")
 
     if not os.path.isabs(dataset_dir):
         dataset_dir = os.path.join(PROJECT_ROOT, dataset_dir)
     if not os.path.isabs(output_dir):
         output_dir = os.path.join(PROJECT_ROOT, output_dir)
-    if not os.path.isabs(tb_dir):
-        tb_dir = os.path.join(PROJECT_ROOT, tb_dir)
 
     # Validate dataset exists
     parquet_check = os.path.join(dataset_dir, "data", "chunk-000")
@@ -61,9 +58,9 @@ def run_train_policy(cfg: DictConfig):
     print(f"  Experiment:   {exp_name}")
     print(f"  Dataset:      {dataset_dir}")
     print(f"  Checkpoints:  {output_dir}")
-    print(f"  TensorBoard:  {tb_dir}")
     print(f"  Epochs:       {cfg.training.epochs} | Batch Size: {cfg.training.batch_size}")
     print(f"  LR:           {cfg.training.lr} | Chunk Size: {cfg.training.chunk_size}")
+    print(f"  Keep Best Loss: {cfg.training.get('keep_best_loss', False)}")
     if cfg.training.checkpoint:
         print(f"  Fine-Tuning:  YES (Resuming from {cfg.training.checkpoint})")
     else:
@@ -71,7 +68,6 @@ def run_train_policy(cfg: DictConfig):
     print("========================================================\n")
 
     os.makedirs(output_dir, exist_ok=True)
-    os.makedirs(tb_dir, exist_ok=True)
 
     # Save exact resolved config with checkpoints
     config_snapshot_path = os.path.join(output_dir, "resolved_config.yaml")
@@ -89,13 +85,15 @@ def run_train_policy(cfg: DictConfig):
         "--exp-name", exp_name,
         "--dataset-dir", dataset_dir,
         "--output-dir", output_dir,
-        "--tensorboard-dir", tb_dir,
         "--epochs", str(cfg.training.epochs),
         "--batch-size", str(cfg.training.batch_size),
         "--lr", str(cfg.training.lr),
         "--chunk-size", str(cfg.training.chunk_size),
         "--kl-weight", str(cfg.training.kl_weight),
     ]
+
+    if cfg.training.get("keep_best_loss", False):
+        cmd.append("--keep-best-loss")
 
     if cfg.training.checkpoint:
         checkpoint_path = str(cfg.training.checkpoint)

@@ -111,7 +111,6 @@ def main():
         world_interface=world_interface,
         robot_prim_path=ROBOT_PRIM_PATH,
         half_width=getattr(env, "half_width", None),
-        gripper_max_effort=0.5,
     )
     controller.initialize()
 

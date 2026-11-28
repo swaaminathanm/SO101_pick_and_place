@@ -383,7 +383,7 @@ class LegoBrickPickPlaceEnv:
     ) -> RigidPrim:
         """Spawns the bin asset onto the stage as a collision-aware kinematic rigid body."""
         if position is None:
-            position = [0.25, 0.12, WORKSPACE_HEIGHT]
+            position = [0.25, 0.13, WORKSPACE_HEIGHT]
         if orientation is None:
             orientation = [1.0, 0.0, 0.0, 0.0]
         if scale is None:
@@ -657,7 +657,7 @@ class LegoBrickPickPlaceEnv:
                         orient_attr.Set(Gf.Quatf(1.0, Gf.Vec3f(0.0, 0.0, 0.0)))
 
         if self.bin_obj is not None:
-            init_bin_pos = [0.25, 0.12, WORKSPACE_HEIGHT]
+            init_bin_pos = [0.25, 0.13, WORKSPACE_HEIGHT]
             init_bin_ori = [1.0, 0.0, 0.0, 0.0]
             self.bin_obj.set_world_poses(
                 positions=[init_bin_pos],

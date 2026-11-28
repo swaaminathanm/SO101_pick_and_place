@@ -153,6 +153,11 @@ class BinRandomisation:
             f"Yaw={yaw_z:.1f}°, Quaternion=[{quat_wxyz[0]:.4f}, {quat_wxyz[1]:.4f}, {quat_wxyz[2]:.4f}, {quat_wxyz[3]:.4f}]"
         )
 
+        # 7. Redraw the bin debug box after randomization. The brick randomizer
+        # clears the shared debug-draw batch first, so this must run after it.
+        if self.debug_draw:
+            self.draw_bounding_box()
+
     def draw_bounding_box(
         self,
         color: Tuple[float, float, float, float] = (0.0, 1.0, 0.0, 1.0),

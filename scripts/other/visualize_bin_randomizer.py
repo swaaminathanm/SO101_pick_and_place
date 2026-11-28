@@ -79,6 +79,7 @@ def main():
     print("=" * 80 + "\n")
 
     # Initial sample
+    bin_randomizer.clear_bounding_box()
     bin_randomizer.step()
 
     while simulation_app.is_running():
@@ -90,6 +91,7 @@ def main():
                 step_count = 0
                 sample_idx += 1
                 print(f"\n--- [Sample #{sample_idx}] ---")
+                bin_randomizer.clear_bounding_box()
                 bin_randomizer.step()
 
     simulation_app.close()

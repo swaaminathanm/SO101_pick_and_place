@@ -10,12 +10,12 @@ brick resting faces / X-axis rotation bins:
 
 Outputs:
   - Comprehensive per-bin performance table (Success Rate, Joint MAE, Gripper 3D Error)
-  - Dual-panel evaluation heatmap and error bar chart saved to:
-    eval_plots/rot_heatmap_{mode}_{timestamp}.png
+  - Per-episode phase CSV (episodes.csv), no PNG plots are written
 """
 
 import os
 import sys
+import csv
 import argparse
 import datetime
 import numpy as np
@@ -30,8 +30,6 @@ if PROJECT_ROOT not in sys.path:
 
 from scripts.training.eval.eval_utils import (
     add_common_eval_args,
-    create_tb_writer,
-    log_eval_summary_scalars,
     make_eval_video_path,
     make_run_timestamp,
     resolve_exp_name,
@@ -66,12 +64,6 @@ parser.add_argument(
 )
 parser.add_argument("--max-steps", type=int, default=600, help="Max control steps per episode (600 = 20s at 30 Hz)")
 parser.add_argument("--headless", action="store_true", default=False, help="Run headless or GUI")
-parser.add_argument(
-    "--plot-dir",
-    type=str,
-    default="eval_plots",
-    help="Directory to save rotation heatmap and diagnostic plots (default: 'eval_plots')",
-)
 
 # Position & Scene Randomization Controls
 parser.add_argument(
@@ -160,11 +152,21 @@ parser.add_argument(
 parser.add_argument(
     "--decay-rate",
     type=float,
-    default=0.25,
-    help="Exponential decay rate m for weighting older predictions: w = exp(-m * age) (default: 0.25)",
+    default=0.01,
+    help="Exponential decay rate m for weighting older predictions: w = exp(-m * age) (default: 0.01)",
 )
 parser.add_argument("--chunk-size", type=int, default=50, help="Future action chunk size (default: 50)")
 parser.add_argument("--action-dim", type=int, default=6, help="Action dimension (default: 6)")
+parser.add_argument("--phase-metrics", dest="phase_metrics", action="store_true", default=True,
+                    help="Log one row per episode to eval_logs/<exp>/<timestamp>/episodes.csv (default: on)")
+parser.add_argument("--no-phase-metrics", dest="phase_metrics", action="store_false",
+                    help="Disable the per-episode episodes.csv log")
+parser.add_argument("--gripper-effort", type=float, default=0.3,
+                    help="Gripper max effort (N*m) on the sim drive (default: 0.3)")
+parser.add_argument("--closed-pos", type=float, default=None,
+                    help="Override the controller's closed jaw position in rad (default: controller default -0.10)")
+parser.add_argument("--eval-log-dir", type=str, default="eval_logs",
+                    help="Base directory for the per-episode CSV: <dir>/<exp>/<timestamp>/ (default: eval_logs)")
 add_common_eval_args(parser)
 
 if "-h" in sys.argv or "--help" in sys.argv:
@@ -178,15 +180,49 @@ from isaacsim import SimulationApp
 
 simulation_app = SimulationApp({"headless": args.headless})
 
-import matplotlib.pyplot as plt
 import torch
+from scipy.spatial.transform import Rotation
 from envs import SO101LegoPickPlaceGymEnv
 from randomisation import LegoBrickRandomisation
 from models.act import ACTPolicy
 from models.processor import RobotObservationProcessor
 from models.temporal_ensemble import TemporalEnsembleBuffer
 from motion import SO101PickPlaceController
-from scripts.training.eval.eval_plots import plot_observation_inputs, plot_rot_heatmap
+
+# Per-episode grasp metric, written to eval_logs/<exp>/<timestamp>/episodes.csv.
+_PHASE_CLOSE_RAD = 0.5       # jaw angle that counts as "closing" (open=1.2, closed=-0.13)
+_PHASE_SETTLE_STEPS = 20     # control steps after the close starts before measuring
+
+
+def _to_np(value):
+    """Converts Isaac tensors/arrays to numpy."""
+    if hasattr(value, "cpu"):
+        return value.cpu().numpy()
+    if hasattr(value, "numpy"):
+        return value.numpy()
+    return np.asarray(value)
+
+
+def _diff_tool_brick_mm(records):
+    """
+    Brick-centre to gripper-frame distance at the grasp pose, in millimetres.
+
+    `records` holds (brick_pos, tool_pos, jaw_rad) per control step, all in world
+    metres. The grasp pose is taken _PHASE_SETTLE_STEPS after the jaw first
+    crosses _PHASE_CLOSE_RAD. Returns NaN if the jaw never closes.
+    """
+    if len(records) < 3:
+        return float("nan")
+
+    jaw = np.array([r[2] for r in records], dtype=float)
+    closed_steps = np.flatnonzero(jaw < _PHASE_CLOSE_RAD)
+    if closed_steps.size == 0:
+        return float("nan")
+
+    hold = min(int(closed_steps[0]) + _PHASE_SETTLE_STEPS, len(records) - 1)
+    brick = np.asarray(records[hold][0], dtype=float)
+    tool = np.asarray(records[hold][1], dtype=float)
+    return float(np.linalg.norm(brick - tool) * 1000.0)
 
 
 def main():
@@ -255,8 +291,22 @@ def main():
 
     exp_name = resolve_exp_name(checkpoint_path, args.exp_name)
     run_timestamp = make_run_timestamp()
-    tb_writer, tb_log_dir = create_tb_writer(args.tb_dir, exp_name, PROJECT_ROOT)
-    ckpt_step = int(epoch) if isinstance(epoch, (int, np.integer)) else 0
+    eval_log_root = (
+        args.eval_log_dir
+        if os.path.isabs(args.eval_log_dir)
+        else os.path.join(PROJECT_ROOT, args.eval_log_dir)
+    )
+    run_log_dir = os.path.join(eval_log_root, exp_name, run_timestamp)
+    csv_file = None
+    csv_writer = None
+    csv_path = None
+    if args.phase_metrics:
+        os.makedirs(run_log_dir, exist_ok=True)
+        csv_path = os.path.join(run_log_dir, "episodes.csv")
+        csv_file = open(csv_path, "w", newline="")
+        csv_writer = csv.writer(csv_file)
+        csv_writer.writerow(["episode", "success", "diff_tool_brick_mm", "x_rot_bin", "yaw_bin"])
+        csv_file.flush()
 
     ensembler = TemporalEnsembleBuffer(
         chunk_size=args.chunk_size,
@@ -271,11 +321,23 @@ def main():
         world_interface=env.world_interface,
         robot_prim_path="/World/so101",
         half_width=getattr(env.sim_env, "half_width", None),
-        gripper_max_effort=0.5,
+        gripper_max_effort=args.gripper_effort,
+        **({"closed_pos": args.closed_pos} if args.closed_pos is not None else {}),
     )
     controller.initialize()
     controller._PHYSICS_DT = (1.0 / 60.0) * env.decimation
 
+    # Grasp-phase metrics: tool pose from FK on measured joints, expressed in world
+    # (cuMotion FK is in the robot base frame, so apply the base pose once).
+    kin = controller._cumotion_robot.kinematics
+    base_T = np.eye(4)
+    try:
+        base_pos, base_ori = env.sim_env._articulation.get_world_poses()
+        w, x, y, z = _to_np(base_ori).flatten()[:4]
+        base_T[:3, :3] = Rotation.from_quat([x, y, z, w]).as_matrix()
+        base_T[:3, 3] = _to_np(base_pos).flatten()[:3]
+    except Exception as exc:  # pragma: no cover - depends on Isaac runtime
+        print(f"[Phase] WARNING: robot base pose unavailable ({exc}); assuming base == world.")
     # Target rotation bins schedule
     target_bins = [int(b) for b in args.target_bins]
     eval_schedule = []
@@ -315,7 +377,7 @@ def main():
     print(f"  Shadow Agent:       {shadow_agent.upper()}")
     print(f"  Checkpoint:         {checkpoint_path}")
     print(f"  Eval Videos:        {args.save_videos} -> {os.path.join(args.video_dir, exp_name, run_timestamp)}")
-    print(f"  TensorBoard:        {tb_log_dir}")
+    print(f"  Episode CSV:        {csv_path if csv_path else 'disabled'}")
     print(f"  Target Bins:        {target_bins} {[rot_labels[b] for b in target_bins]}")
     print(f"  Trials per Bin:     {args.trials_per_bin}")
     print(f"  Total Episodes:     {total_eval_episodes}")
@@ -340,20 +402,16 @@ def main():
         done = False
         step = 0
         ep_maes = []
-        ep_policy_actions = []
-        ep_controller_actions = []
         ep_steps = []
         ep_ee_errors_cm = []
-        ep_ee_policy_pos = []
-        ep_ee_ctrl_pos = []
-        ep_input_norm_states = []
-        ep_input_raw_states = []
-        ep_keyframe_steps = []
-        ep_keyframe_overhead = []
-        ep_keyframe_wrist = []
         ep_video_overhead = []
         ep_video_wrist = []
         terminated = False
+
+        phase_records = [] if args.phase_metrics else None
+        yaw_bin = -1
+        if args.phase_metrics and brick_rand is not None and brick_rand.last_yaw_deg is not None:
+            yaw_bin = int(float(brick_rand.last_yaw_deg) % 360.0 // 45.0) % 8
 
         while not done and simulation_app.is_running():
             step += 1
@@ -364,13 +422,6 @@ def main():
 
             # A. Compute Policy Action
             inputs = processor.process_observation(obs)
-
-            ep_input_norm_states.append(inputs["state"].detach().cpu().numpy().flatten())
-            ep_input_raw_states.append(np.asarray(obs["joint_positions"], dtype=np.float32).flatten())
-            if args.save_episode_plots and (step == 1 or step % 25 == 0):
-                ep_keyframe_steps.append(step)
-                ep_keyframe_overhead.append(inputs["images"]["overhead"][0].permute(1, 2, 0).detach().cpu().numpy())
-                ep_keyframe_wrist.append(inputs["images"]["wrist"][0].permute(1, 2, 0).detach().cpu().numpy())
 
             with torch.no_grad():
                 pred_chunk_norm = policy(
@@ -388,22 +439,27 @@ def main():
             b_pos, b_ori, b_bin, b_bin_ori = env.get_object_poses()
             controller_action = controller.step(b_pos, b_ori, b_bin)
 
+            if phase_records is not None:
+                q = np.asarray(obs["joint_positions"], dtype=np.float64).flatten()
+                tool_base = np.asarray(
+                    kin.position(q[:5], "gripper_frame_link"), dtype=np.float64
+                ).flatten()[:3]
+                phase_records.append((
+                    np.asarray(b_pos, dtype=np.float64),
+                    base_T[:3, :3] @ tool_base + base_T[:3, 3],
+                    float(q[5]),
+                ))
+
             # C. Track Kinematic Tracking Discrepancy
             action_diff = np.abs(policy_action - controller_action)
             step_mae = float(np.mean(action_diff))
             ep_maes.append(step_mae)
-
-            ep_policy_actions.append(policy_action.copy())
-            ep_controller_actions.append(controller_action.copy())
             ep_steps.append(step)
 
-            kin = controller._cumotion_robot.kinematics
             policy_ee = np.array(kin.position(policy_action[:5], "gripper_frame_link"), dtype=np.float32)
             ctrl_ee = np.array(kin.position(controller_action[:5], "gripper_frame_link"), dtype=np.float32)
             step_ee_err_cm = float(np.linalg.norm(policy_ee - ctrl_ee) * 100.0)
             ep_ee_errors_cm.append(step_ee_err_cm)
-            ep_ee_policy_pos.append(policy_ee.copy())
-            ep_ee_ctrl_pos.append(ctrl_ee.copy())
 
             if step % 30 == 0:
                 joint_names = ["pan", "lift", "elbow", "w_flex", "w_roll", "grip"]
@@ -431,6 +487,13 @@ def main():
                 break
 
         rot_stats[target_rot]["trials"] += 1
+
+        if phase_records is not None:
+            diff_mm = _diff_tool_brick_mm(phase_records)
+            if csv_writer is not None:
+                csv_writer.writerow([ep_num, int(terminated), f"{diff_mm:.3f}", int(active_rot_bin), int(yaw_bin)])
+                csv_file.flush()
+            print(f"  >>> Phase: diff_tool_brick={diff_mm:.1f}mm | yaw_bin={yaw_bin}")
 
         if not terminated:
             print(f"  >>> Episode {ep_num} [{active_rot_label}] ended without placement (steps: {step}).")
@@ -474,30 +537,6 @@ def main():
                 f"Mean EE Error = {ep_mean_ee_err:.2f} cm{grasp_str}"
             )
 
-            if args.save_episode_plots and len(ep_keyframe_steps) > 0:
-                if ep_keyframe_steps[-1] != step:
-                    ep_keyframe_steps.append(step)
-                    ep_keyframe_overhead.append(inputs["images"]["overhead"][0].permute(1, 2, 0).detach().cpu().numpy())
-                    ep_keyframe_wrist.append(inputs["images"]["wrist"][0].permute(1, 2, 0).detach().cpu().numpy())
-
-                plot_observation_inputs(
-                    keyframe_steps=ep_keyframe_steps,
-                    overhead_frames=ep_keyframe_overhead,
-                    wrist_frames=ep_keyframe_wrist,
-                    raw_states=np.asarray(ep_input_raw_states, dtype=np.float32),
-                    policy_actions=np.asarray(ep_policy_actions, dtype=np.float32),
-                    controller_actions=np.asarray(ep_controller_actions, dtype=np.float32),
-                    steps=np.asarray(ep_steps, dtype=np.int32),
-                    episode=ep_num,
-                    mode=f"{mode}_rotbin_{target_rot}",
-                    is_success=terminated,
-                    ee_errors_cm=np.asarray(ep_ee_errors_cm, dtype=np.float32),
-                    ee_policy_pos=np.asarray(ep_ee_policy_pos, dtype=np.float32),
-                    ee_ctrl_pos=np.asarray(ep_ee_ctrl_pos, dtype=np.float32),
-                    normalized_states=np.asarray(ep_input_norm_states, dtype=np.float32),
-                    output_dir=os.path.join(args.plot_dir, exp_name),
-                )
-
     # Evaluation Summary
     success_rate = 100.0 * success_count / max(1, total_eval_episodes)
     print("\n" + "=" * 75)
@@ -533,32 +572,9 @@ def main():
 
     print("  -----+----------------------------------+------------------+------------+---------\n")
 
-    # Generate rotation heatmap and log metrics/plot to TensorBoard
-    fig, heatmap_path = plot_rot_heatmap(
-        rot_stats=rot_stats,
-        rot_labels=rot_labels,
-        output_dir=os.path.join(args.plot_dir, exp_name),
-        mode=mode,
-        save_png=args.save_summary_png,
-        return_fig=True,
-    )
-    tb_prefix = f"eval_rot_bins/{mode}"
-    log_eval_summary_scalars(tb_writer, tb_prefix, success_rate, all_episodes_mae, all_episodes_ee_err, ckpt_step)
-    for r_bin in target_bins:
-        r_data = rot_stats[r_bin]
-        if r_data["trials"] > 0:
-            tb_writer.add_scalar(
-                f"{tb_prefix}/rotbin_{r_bin}_success_rate",
-                100.0 * r_data["successes"] / r_data["trials"],
-                ckpt_step,
-            )
-    tb_writer.add_figure(f"{tb_prefix}/rot_heatmap", fig, global_step=ckpt_step)
-    plt.close(fig)
-    tb_writer.flush()
-    tb_writer.close()
-    print(f"  >>> TensorBoard metrics & heatmap logged to: {tb_log_dir}")
-    if heatmap_path:
-        print(f"  >>> Discrete Rotation Evaluation Heatmap PNG saved at: {heatmap_path}\n")
+    if csv_file is not None:
+        csv_file.close()
+        print(f"  >>> Per-episode CSV: {csv_path}")
 
     env.close()
     simulation_app.close()

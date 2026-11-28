@@ -347,7 +347,6 @@ def main():
         world_interface=env.world_interface,
         robot_prim_path=ROBOT_PRIM_PATH,
         half_width=getattr(env.sim_env, "half_width", None),
-        gripper_max_effort=0.5,
     )
     controller.initialize()
     controller._PHYSICS_DT = (1.0 / 60.0) * env.decimation

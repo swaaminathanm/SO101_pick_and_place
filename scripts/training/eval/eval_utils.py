@@ -1,8 +1,7 @@
 """
 Shared evaluation utilities for SO-101 policy evaluation scripts:
-  - Common CLI flags (mandatory --exp-name, --video-dir, --save-videos, --tb-dir, etc.)
+  - Common CLI flags (mandatory --exp-name, --video-dir, --save-videos, etc.)
   - Experiment name validation from --exp-name
-  - TensorBoard SummaryWriter initialization under runs/<exp_name>
   - Side-by-side (Overhead + Wrist) MP4 video saving under eval_videos/<exp_name>/<timestamp>
 """
 
@@ -28,12 +27,12 @@ def _non_empty_exp_name(value: str) -> str:
 
 
 def add_common_eval_args(parser: argparse.ArgumentParser) -> None:
-    """Registers standardized experiment, video, TensorBoard, and plot flags."""
+    """Registers standardized experiment and video flags."""
     parser.add_argument(
         "--exp-name",
         type=_non_empty_exp_name,
         required=True,
-        help="Mandatory experiment name for eval_videos/<exp_name>/<timestamp>, TensorBoard runs/<exp_name>, and --plot-dir/<exp_name>",
+        help="Mandatory experiment name for eval_videos/<exp_name>/<timestamp>",
     )
     parser.add_argument(
         "--video-dir",
@@ -47,24 +46,6 @@ def add_common_eval_args(parser: argparse.ArgumentParser) -> None:
         choices=["failures", "all", "none"],
         default="failures",
         help="Which episodes to save as MP4 videos (default: 'failures')",
-    )
-    parser.add_argument(
-        "--tb-dir",
-        type=str,
-        default="runs",
-        help="Base TensorBoard directory; logs stored in <tb-dir>/<exp_name>/ (default: 'runs')",
-    )
-    parser.add_argument(
-        "--save-episode-plots",
-        action="store_true",
-        default=False,
-        help="Save per-episode observation/action PNGs to --plot-dir (disabled by default)",
-    )
-    parser.add_argument(
-        "--save-summary-png",
-        action="store_true",
-        default=False,
-        help="Also save summary heatmap PNG to --plot-dir in addition to TensorBoard",
     )
 
 
@@ -91,32 +72,6 @@ def should_save_video(save_videos_mode: str, is_success: bool) -> bool:
     if save_videos_mode == "failures":
         return not is_success
     return False
-
-
-def create_tb_writer(tb_dir: str, exp_name: str, project_root: str):
-    """Lazily creates a TensorBoard SummaryWriter at <tb_dir>/<exp_name>."""
-    from torch.utils.tensorboard import SummaryWriter
-
-    base_tb = resolve_path(tb_dir, project_root)
-    log_dir = os.path.join(base_tb, exp_name)
-    os.makedirs(log_dir, exist_ok=True)
-    return SummaryWriter(log_dir=log_dir), log_dir
-
-
-def log_eval_summary_scalars(
-    writer,
-    prefix: str,
-    success_rate: float,
-    all_episodes_mae: list[float],
-    all_episodes_ee_err: list[float],
-    global_step: int,
-) -> None:
-    """Logs standard overall evaluation scalar metrics to TensorBoard."""
-    writer.add_scalar(f"{prefix}/success_rate", float(success_rate), global_step)
-    if all_episodes_mae:
-        writer.add_scalar(f"{prefix}/mean_joint_mae_deg", float(np.degrees(np.mean(all_episodes_mae))), global_step)
-    if all_episodes_ee_err:
-        writer.add_scalar(f"{prefix}/mean_ee_error_cm", float(np.mean(all_episodes_ee_err)), global_step)
 
 
 def make_eval_video_path(

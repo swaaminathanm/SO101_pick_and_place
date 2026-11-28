@@ -9,8 +9,8 @@ Evaluates manipulation performance under full domain randomization:
   - Randomized brick color
 
 Outputs:
-  - Per-episode keyframe observations & joint state/action comparison plots
   - Overall success rate, Joint MAE divergence, and Gripper 3D position error
+  - Failure videos under eval_videos/<exp_name>/<timestamp>/ (no plots are written)
 """
 
 import os
@@ -29,8 +29,6 @@ if PROJECT_ROOT not in sys.path:
 
 from scripts.training.eval.eval_utils import (
     add_common_eval_args,
-    create_tb_writer,
-    log_eval_summary_scalars,
     make_eval_video_path,
     make_run_timestamp,
     resolve_exp_name,
@@ -51,12 +49,6 @@ parser.add_argument(
 parser.add_argument("--episodes", type=int, default=20, help="Number of randomized evaluation episodes (default: 20)")
 parser.add_argument("--max-steps", type=int, default=600, help="Max control steps per episode (600 = 20s at 30 Hz)")
 parser.add_argument("--headless", action="store_true", default=False, help="Run headless or GUI")
-parser.add_argument(
-    "--plot-dir",
-    type=str,
-    default="eval_plots",
-    help="Directory to save observation & action trajectory comparison plots (default: 'eval_plots')",
-)
 
 # Rotation Controls
 parser.add_argument(
@@ -153,8 +145,8 @@ parser.add_argument(
 parser.add_argument(
     "--decay-rate",
     type=float,
-    default=0.25,
-    help="Exponential decay rate m for weighting older predictions: w = exp(-m * age) (default: 0.25)",
+    default=0.01,
+    help="Exponential decay rate m for weighting older predictions: w = exp(-m * age) (default: 0.01)",
 )
 parser.add_argument("--chunk-size", type=int, default=50, help="Future action chunk size (default: 50)")
 parser.add_argument("--action-dim", type=int, default=6, help="Action dimension (default: 6)")
@@ -171,14 +163,12 @@ from isaacsim import SimulationApp
 
 simulation_app = SimulationApp({"headless": args.headless})
 
-import matplotlib.pyplot as plt
 import torch
 from envs import SO101LegoPickPlaceGymEnv
 from models.act import ACTPolicy
 from models.processor import RobotObservationProcessor
 from models.temporal_ensemble import TemporalEnsembleBuffer
 from motion import SO101PickPlaceController
-from scripts.training.eval.eval_plots import plot_observation_inputs, plot_random_eval_summary
 
 
 def main():
@@ -245,8 +235,6 @@ def main():
 
     exp_name = resolve_exp_name(checkpoint_path, args.exp_name)
     run_timestamp = make_run_timestamp()
-    tb_writer, tb_log_dir = create_tb_writer(args.tb_dir, exp_name, PROJECT_ROOT)
-    ckpt_step = int(epoch) if isinstance(epoch, (int, np.integer)) else 0
 
     ensembler = TemporalEnsembleBuffer(
         chunk_size=args.chunk_size,
@@ -261,7 +249,6 @@ def main():
         world_interface=env.world_interface,
         robot_prim_path="/World/so101",
         half_width=getattr(env.sim_env, "half_width", None),
-        gripper_max_effort=0.5,
     )
     controller.initialize()
     controller._PHYSICS_DT = (1.0 / 60.0) * env.decimation
@@ -269,7 +256,6 @@ def main():
     success_count = 0
     all_episodes_mae = []
     all_episodes_ee_err = []
-    episode_results = []
 
     print("\n" + "=" * 70)
     print("      SO-101 Domain-Randomized Policy Evaluation")
@@ -279,7 +265,6 @@ def main():
     print(f"  Shadow Agent:        {shadow_agent.upper()}")
     print(f"  Checkpoint:          {checkpoint_path}")
     print(f"  Eval Videos:         {args.save_videos} -> {os.path.join(args.video_dir, exp_name, run_timestamp)}")
-    print(f"  TensorBoard:         {tb_log_dir}")
     print(f"  Total Episodes:      {args.episodes}")
     print(f"  Max Steps/Episode:   {args.max_steps} ({args.max_steps / 30.0:.1f}s)")
     rot_str = " ".join(args.brick_rot) if isinstance(args.brick_rot, list) else str(args.brick_rot)
@@ -304,17 +289,8 @@ def main():
         done = False
         step = 0
         ep_maes = []
-        ep_policy_actions = []
-        ep_controller_actions = []
         ep_steps = []
         ep_ee_errors_cm = []
-        ep_ee_policy_pos = []
-        ep_ee_ctrl_pos = []
-        ep_input_norm_states = []
-        ep_input_raw_states = []
-        ep_keyframe_steps = []
-        ep_keyframe_overhead = []
-        ep_keyframe_wrist = []
         ep_video_overhead = []
         ep_video_wrist = []
         terminated = False
@@ -328,13 +304,6 @@ def main():
 
             # A. Compute Policy Action
             inputs = processor.process_observation(obs)
-
-            ep_input_norm_states.append(inputs["state"].detach().cpu().numpy().flatten())
-            ep_input_raw_states.append(np.asarray(obs["joint_positions"], dtype=np.float32).flatten())
-            if args.save_episode_plots and (step == 1 or step % 25 == 0):
-                ep_keyframe_steps.append(step)
-                ep_keyframe_overhead.append(inputs["images"]["overhead"][0].permute(1, 2, 0).detach().cpu().numpy())
-                ep_keyframe_wrist.append(inputs["images"]["wrist"][0].permute(1, 2, 0).detach().cpu().numpy())
 
             with torch.no_grad():
                 pred_chunk_norm = policy(
@@ -356,8 +325,6 @@ def main():
             action_diff = np.abs(policy_action - controller_action)
             step_mae = float(np.mean(action_diff))
             ep_maes.append(step_mae)
-            ep_policy_actions.append(policy_action)
-            ep_controller_actions.append(controller_action)
             ep_steps.append(step)
 
             kin = controller._cumotion_robot.kinematics
@@ -365,8 +332,6 @@ def main():
             pos_ctrl = np.array(kin.position(controller_action[:5], "gripper_frame_link"), dtype=np.float32)
             step_ee_err_cm = float(np.linalg.norm(pos_policy - pos_ctrl) * 100.0)
             ep_ee_errors_cm.append(step_ee_err_cm)
-            ep_ee_policy_pos.append(pos_policy)
-            ep_ee_ctrl_pos.append(pos_ctrl)
 
             if step % 30 == 0:
                 joint_names = ["pan", "lift", "elbow", "w_flex", "w_roll", "grip"]
@@ -414,13 +379,6 @@ def main():
             all_episodes_mae.append(ep_mean_mae)
             ep_mean_ee_err = float(np.mean(ep_ee_errors_cm))
             all_episodes_ee_err.append(ep_mean_ee_err)
-            episode_results.append({
-                "episode": ep,
-                "success": bool(terminated),
-                "mae_deg": float(np.degrees(ep_mean_mae)),
-                "ee_err_cm": ep_mean_ee_err,
-            })
-
             steps_arr = np.array(ep_steps)
             ee_arr = np.array(ep_ee_errors_cm)
             maes_arr_deg = np.degrees(np.array(ep_maes))
@@ -436,30 +394,6 @@ def main():
                 f"  >>> Episode {ep} Shadow Divergence: Mean Joint MAE = {np.degrees(ep_mean_mae):.2f}° ({ep_mean_mae:.4f} rad) | "
                 f"Mean EE Error = {ep_mean_ee_err:.2f} cm{grasp_str}"
             )
-
-            if args.save_episode_plots and len(ep_keyframe_steps) > 0:
-                if ep_keyframe_steps[-1] != step:
-                    ep_keyframe_steps.append(step)
-                    ep_keyframe_overhead.append(inputs["images"]["overhead"][0].permute(1, 2, 0).detach().cpu().numpy())
-                    ep_keyframe_wrist.append(inputs["images"]["wrist"][0].permute(1, 2, 0).detach().cpu().numpy())
-
-                plot_observation_inputs(
-                    keyframe_steps=ep_keyframe_steps,
-                    overhead_frames=ep_keyframe_overhead,
-                    wrist_frames=ep_keyframe_wrist,
-                    raw_states=np.asarray(ep_input_raw_states, dtype=np.float32),
-                    policy_actions=np.asarray(ep_policy_actions, dtype=np.float32),
-                    controller_actions=np.asarray(ep_controller_actions, dtype=np.float32),
-                    steps=np.asarray(ep_steps, dtype=np.int32),
-                    episode=ep,
-                    mode=mode,
-                    is_success=terminated,
-                    ee_errors_cm=np.asarray(ep_ee_errors_cm, dtype=np.float32),
-                    ee_policy_pos=np.asarray(ep_ee_policy_pos, dtype=np.float32),
-                    ee_ctrl_pos=np.asarray(ep_ee_ctrl_pos, dtype=np.float32),
-                    normalized_states=np.asarray(ep_input_norm_states, dtype=np.float32),
-                    output_dir=os.path.join(args.plot_dir, exp_name),
-                )
 
     # Evaluation Summary
     total_episodes = args.episodes
@@ -483,22 +417,6 @@ def main():
     print(f"  Lighting Randomization:    {args.randomize_lighting}")
     print(f"  Bin Pos Randomization:     {args.randomize_bin}")
     print("=" * 70 + "\n")
-
-    tb_prefix = f"eval_random/{mode}"
-    log_eval_summary_scalars(tb_writer, tb_prefix, success_rate, all_episodes_mae, all_episodes_ee_err, ckpt_step)
-    if episode_results:
-        fig, _ = plot_random_eval_summary(
-            episode_results=episode_results,
-            mode=mode,
-            output_dir=os.path.join(args.plot_dir, exp_name),
-            save_png=args.save_summary_png,
-            return_fig=True,
-        )
-        tb_writer.add_figure(f"{tb_prefix}/episode_summary", fig, global_step=ckpt_step)
-        plt.close(fig)
-    tb_writer.flush()
-    tb_writer.close()
-    print(f"  >>> TensorBoard metrics & plot logged to: {tb_log_dir}\n")
 
     env.close()
     simulation_app.close()
