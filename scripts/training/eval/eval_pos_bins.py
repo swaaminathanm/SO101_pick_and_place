@@ -496,7 +496,7 @@ def main():
     # Evaluation Summary
     success_rate = 100.0 * success_count / max(1, total_eval_episodes)
     print("\n" + "=" * 70)
-    print("  OVERALL EVALUATION SUMMARY")
+    print("  OVERALL POSITION EVALUATION SUMMARY")
     print(f"  Execution Mode:            {mode_desc}")
     print(f"  Total Episodes:            {total_eval_episodes}")
     print(f"  Successes:                 {success_count}")

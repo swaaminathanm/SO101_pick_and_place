@@ -83,15 +83,14 @@ def select_dataset_episodes(d_dir: str, max_count: Optional[int] = None) -> List
                     if line_str:
                         rec = json.loads(line_str)
                         ep_idx = rec.get("episode_index")
-                        cell_idx = (
-                            rec.get("rot_bin")
-                            if rec.get("rot_bin") is not None
-                            else (
-                                rec.get("cell_idx")
-                                if rec.get("cell_idx") is not None
-                                else rec.get("yaw_bin")
-                            )
-                        )
+                        if rec.get("rot_bin") is not None:
+                            cell_idx = rec["rot_bin"]
+                        elif rec.get("cell_idx") is not None:
+                            cell_idx = rec["cell_idx"]
+                        elif rec.get("yaw_bin") is not None:
+                            cell_idx = rec["yaw_bin"]
+                        else:
+                            cell_idx = rec.get("yrot_bin")
                         if ep_idx is not None and cell_idx is not None and ep_idx in ep_indices:
                             cell_to_eps.setdefault(cell_idx, []).append(ep_idx)
         except Exception as e:
@@ -271,6 +270,10 @@ def merge_datasets(dataset_specs: List[str], output_dir: str):
                 meta_dict["rot_deg"] = orig_meta["rot_deg"]
             if "rot_label" in orig_meta:
                 meta_dict["rot_label"] = orig_meta["rot_label"]
+            if "yrot_bin" in orig_meta:
+                meta_dict["yrot_bin"] = orig_meta["yrot_bin"]
+            if "yrot_label" in orig_meta:
+                meta_dict["yrot_label"] = orig_meta["yrot_label"]
             merged_episodes_meta.append(meta_dict)
 
             global_frame_idx += ep_len
@@ -469,6 +472,10 @@ def consolidate(output_base: str, keep_worker_dirs: bool = False):
                 meta_dict["rot_deg"] = orig_meta["rot_deg"]
             if "rot_label" in orig_meta:
                 meta_dict["rot_label"] = orig_meta["rot_label"]
+            if "yrot_bin" in orig_meta:
+                meta_dict["yrot_bin"] = orig_meta["yrot_bin"]
+            if "yrot_label" in orig_meta:
+                meta_dict["yrot_label"] = orig_meta["yrot_label"]
             merged_episodes_meta.append(meta_dict)
 
             global_frame_idx += ep_len

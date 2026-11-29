@@ -399,7 +399,7 @@ def main():
     total_episodes = args.episodes
     success_rate = 100.0 * success_count / max(1, total_episodes)
     print("\n" + "=" * 70)
-    print("  RANDOMIZED DOMAIN EVALUATION SUMMARY")
+    print("  OVERALL RANDOMIZED DOMAIN EVALUATION SUMMARY")
     print(f"  Experiment Name:           {exp_name}")
     print(f"  Execution Mode:            {mode_desc}")
     print(f"  Total Episodes:            {total_episodes}")

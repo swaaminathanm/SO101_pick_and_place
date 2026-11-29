@@ -69,6 +69,7 @@ class LegoBrickRandomisation:
         stratify_yaw: bool = False,
         num_yaw_bins: int = 8,
         stratify_rot: bool = False,
+        stratify_yrot: bool = False,
     ):
         self.brick_prim_path = brick_prim_path
         self.rigid_prim = rigid_prim
@@ -115,6 +116,11 @@ class LegoBrickRandomisation:
         self._current_rot_bin = 0
         self.last_rot_bin: Optional[int] = None
         self.last_rot_deg: Optional[float] = None
+
+        # Discrete Y-axis (pitch) rotation bin stratification (e.g. resting faces 0°, 90°, 180°, 270°)
+        self.stratify_yrot = stratify_yrot
+        self._current_yrot_bin = 0
+        self.last_yrot_bin: Optional[int] = None
 
         # Centroid planar bounds match pos bounds directly:
         self._center_min = self.pos_min
@@ -207,6 +213,21 @@ class LegoBrickRandomisation:
         face = face_names.get(float(angle), f"X-Rot {angle:.0f}°")
         return f"Bin {k} ({angle:.0f}° | {face})"
 
+    def get_yrot_bin_label(self, yrot_bin: int) -> str:
+        """Returns human-readable semantic label for discrete Y-axis rotation bin."""
+        if not self.y_rot_choices:
+            return f"YRotBin {yrot_bin}"
+        k = int(yrot_bin) % len(self.y_rot_choices)
+        angle = self.y_rot_choices[k]
+        face_names = {
+            0.0: "Studs-Up (0° Flat)",
+            90.0: "Studs +X (90° Pitch)",
+            180.0: "Inverted (180° Flip)",
+            270.0: "Studs -X (270° Pitch)",
+        }
+        face = face_names.get(float(angle), f"Y-Rot {angle:.0f}°")
+        return f"Bin {k} ({angle:.0f}° | {face})"
+
     def _resolve_shader_path(self) -> None:
         """Finds the OmniPBR Shader prim containing inputs:diffuse_color_constant."""
         if self.shader_prim_path is not None:
@@ -270,11 +291,13 @@ class LegoBrickRandomisation:
         cell_idx: Optional[int] = None,
         yaw_bin: Optional[int] = None,
         rot_bin: Optional[int] = None,
+        yrot_bin: Optional[int] = None,
     ) -> None:
         """
         Performs domain randomization using direct math and prim updates:
         1. Samples planar position (X, Y) within [pos_min, pos_max] or stratified cell.
-        2. Samples pitch (resting faces: 0, 90, 180, 270 deg) and yaw (0-360 deg or stratified octants).
+        2. Samples roll X, pitch Y (resting faces: 0, 90, 180, 270 deg) and yaw (0-360 deg or
+           stratified octants); roll X and pitch Y can be sampled per discrete rotation bin.
         3. Computes dynamic resting elevation (Z = table_z + half_h) flush on table.
         4. Updates PhysX simulation buffer directly and resets velocities to zero.
         5. Updates USD stage transform attributes (xformOp:translate, xformOp:orient).
@@ -327,7 +350,19 @@ class LegoBrickRandomisation:
             roll_x = float(np.random.choice(self.x_rot_choices))
 
         self.last_rot_deg = roll_x
-        pitch_y = float(np.random.choice(self.y_rot_choices))
+
+        # 2b. Sample pitch Y using stratified discrete bins (Y-axis resting faces)
+        if self.stratify_yrot or yrot_bin is not None:
+            if yrot_bin is None:
+                target_yrot = self._current_yrot_bin
+                self._current_yrot_bin = (self._current_yrot_bin + 1) % len(self.y_rot_choices)
+            else:
+                target_yrot = int(yrot_bin) % len(self.y_rot_choices)
+            self.last_yrot_bin = target_yrot
+            pitch_y = float(self.y_rot_choices[target_yrot])
+        else:
+            self.last_yrot_bin = None
+            pitch_y = float(np.random.choice(self.y_rot_choices))
 
         if self.stratify_yaw:
             if yaw_bin is None:
@@ -407,8 +442,9 @@ class LegoBrickRandomisation:
 
         strat_pos_info = f", PosCell={self.get_cell_label(self.last_cell_idx)}" if self.last_cell_idx is not None else ""
         strat_yaw_info = f", YawOctant={self.get_yaw_bin_label(self.last_yaw_bin)}" if self.last_yaw_bin is not None else ""
+        strat_yrot_info = f", YRotBin={self.get_yrot_bin_label(self.last_yrot_bin)}" if self.last_yrot_bin is not None else ""
         print(
-            f"[LegoBrickRandomisation] Center=[{center_pos[0]:.4f}, {center_pos[1]:.4f}, {center_pos[2]:.4f}]{strat_pos_info}{strat_yaw_info}, "
+            f"[LegoBrickRandomisation] Center=[{center_pos[0]:.4f}, {center_pos[1]:.4f}, {center_pos[2]:.4f}]{strat_pos_info}{strat_yaw_info}{strat_yrot_info}, "
             f"Half-H={half_h*1000:.1f}mm, Yaw={yaw_z:.1f}°, Pitch={pitch_y:.1f}°, "
             f"Quaternion=[{quat_wxyz[0]:.4f}, {quat_wxyz[1]:.4f}, {quat_wxyz[2]:.4f}, {quat_wxyz[3]:.4f}]"
         )

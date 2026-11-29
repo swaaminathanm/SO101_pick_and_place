@@ -76,6 +76,12 @@ parser.add_argument("--num-xrot-bins", type=int, default=4,
                     help="Number of discrete X-rotation bins (default: 4: [0, 90, 180, 270])")
 parser.add_argument("--target-xrot-bins", "--xrot-bins", dest="target_xrot_bins", type=int, nargs="+", default=None,
                     help="Specific X-rotation bin indices to collect data for (e.g. --target-xrot-bins 1 2 3)")
+parser.add_argument("--stratify-yrot", dest="stratify_yrot", action="store_true", default=False,
+                    help="Enable stratification across discrete brick Y-rotation (pitch) bins (default: False)")
+parser.add_argument("--num-yrot-bins", dest="num_yrot_bins", type=int, default=4,
+                    help="Number of discrete Y-rotation bins (default: 4: [0, 90, 180, 270])")
+parser.add_argument("--target-yrot-bins", dest="target_yrot_bins", type=int, nargs="+", default=None,
+                    help="Specific Y-rotation bin indices to collect data for (e.g. --target-yrot-bins 1 2 3)")
 parser.add_argument("--debug-draw", action="store_true", default=False, help="Enable viewport debug draw lines (default: False)")
 args, _ = parser.parse_known_args()
 
@@ -121,6 +127,10 @@ def _build_worker_flags(parsed_args: argparse.Namespace) -> list[str]:
         flags.extend(["--stratify-xrot", "--num-xrot-bins", str(parsed_args.num_xrot_bins)])
         if parsed_args.target_xrot_bins is not None:
             flags.extend(["--target-xrot-bins", *[str(b) for b in parsed_args.target_xrot_bins]])
+    if parsed_args.stratify_yrot or parsed_args.target_yrot_bins is not None:
+        flags.extend(["--stratify-yrot", "--num-yrot-bins", str(parsed_args.num_yrot_bins)])
+        if parsed_args.target_yrot_bins is not None:
+            flags.extend(["--target-yrot-bins", *[str(b) for b in parsed_args.target_yrot_bins]])
     return flags
 
 
@@ -339,6 +349,8 @@ def main():
         num_yaw_bins=args.num_yaw_bins,
         stratify_rot=args.stratify_rot or (args.target_xrot_bins is not None),
         num_xrot_bins=args.num_xrot_bins,
+        stratify_yrot=args.stratify_yrot or (args.target_yrot_bins is not None),
+        num_yrot_bins=args.num_yrot_bins,
     )
 
     # 2. Setup cuMotion Pick-and-Place Expert Controller
@@ -424,6 +436,19 @@ def main():
         rot_schedule = None
         rot_success_counts = None
 
+    if args.stratify_yrot or args.target_yrot_bins is not None:
+        num_yrot_bins = args.num_yrot_bins
+        if args.target_yrot_bins:
+            target_yrot_list = [int(b) for b in args.target_yrot_bins]
+            yrot_schedule, yrot_success_counts = _build_stratified_schedule(target_yrot_list)
+            print(f"  [Worker {args.worker_id}] Targeted Y-Rotation Collection: Enabled for bins {target_yrot_list}")
+        else:
+            yrot_schedule, yrot_success_counts = _build_stratified_schedule(list(range(num_yrot_bins)))
+            print(f"  [Worker {args.worker_id}] Y-Rotation Stratification: Enabled ({num_yrot_bins} bins)")
+    else:
+        yrot_schedule = None
+        yrot_success_counts = None
+
     try:
         while successful_episodes < args.num_episodes and simulation_app.is_running():
             ep_idx = successful_episodes
@@ -437,6 +462,8 @@ def main():
                 reset_options["yaw_bin"] = yaw_schedule[successful_episodes]
             if rot_schedule is not None:
                 reset_options["rot_bin"] = rot_schedule[successful_episodes]
+            if yrot_schedule is not None:
+                reset_options["yrot_bin"] = yrot_schedule[successful_episodes]
 
             obs, info = env.reset(seed=current_seed, options=reset_options)
             controller.reset(episode_id=ep_idx)
@@ -448,6 +475,8 @@ def main():
             active_rot_bin = info.get("rot_bin")
             active_rot_deg = info.get("rot_deg")
             active_rot_label = info.get("rot_label")
+            active_yrot_bin = info.get("yrot_bin")
+            active_yrot_label = info.get("yrot_label")
 
             cell_str = f" [Cell {active_cell}]" if active_cell is not None else ""
             yaw_str = f" [{active_yaw_label}]" if active_yaw_label is not None else (
@@ -456,7 +485,10 @@ def main():
             rot_str = f" [{active_rot_label}]" if active_rot_label is not None else (
                 f" [RotBin {active_rot_bin} ({active_rot_deg:.1f}°)]" if active_rot_bin is not None else ""
             )
-            print(f"\n[Worker {args.worker_id}] >>> Starting Episode {ep_idx + 1}/{args.num_episodes}{cell_str}{yaw_str}{rot_str} (Attempt {attempt_idx})...")
+            yrot_str = f" [{active_yrot_label}]" if active_yrot_label is not None else (
+                f" [YRotBin {active_yrot_bin}]" if active_yrot_bin is not None else ""
+            )
+            print(f"\n[Worker {args.worker_id}] >>> Starting Episode {ep_idx + 1}/{args.num_episodes}{cell_str}{yaw_str}{rot_str}{yrot_str} (Attempt {attempt_idx})...")
 
             ep_overhead_frames = []
             ep_wrist_frames = []
@@ -569,6 +601,11 @@ def main():
                     if brick_rand:
                         meta_record["rot_label"] = brick_rand.get_rot_bin_label(active_rot_bin)
 
+                if active_yrot_bin is not None:
+                    meta_record["yrot_bin"] = int(active_yrot_bin)
+                    if brick_rand:
+                        meta_record["yrot_label"] = brick_rand.get_yrot_bin_label(active_yrot_bin)
+
                 episodes_meta.append(meta_record)
 
                 global_frame_index += ep_length
@@ -584,6 +621,9 @@ def main():
                 if rot_schedule is not None and active_rot_bin is not None:
                     rot_success_counts[active_rot_bin] = rot_success_counts.get(active_rot_bin, 0) + 1
                     log_details.append(f"RotBin {active_rot_bin} ({active_rot_deg:.0f}°): {rot_success_counts[active_rot_bin]} eps")
+                if yrot_schedule is not None and active_yrot_bin is not None:
+                    yrot_success_counts[active_yrot_bin] = yrot_success_counts.get(active_yrot_bin, 0) + 1
+                    log_details.append(f"YRotBin {active_yrot_bin}: {yrot_success_counts[active_yrot_bin]} eps")
 
                 details_str = f" | {', '.join(log_details)}" if log_details else ""
                 print(f"  [Worker {args.worker_id}] [SUCCESS] Episode {ep_idx:06d} saved ({ep_length} frames){details_str} -> {parquet_path}")
@@ -664,6 +704,17 @@ def main():
                 for b in sorted_rot_bins:
                     label = brick_rand.get_rot_bin_label(b) if brick_rand else f"RotBin {b}"
                     print(f"    - {label}: {rot_success_counts.get(b, 0)} episodes")
+                print(f"=======================================================\n")
+
+            if (args.stratify_yrot or args.target_yrot_bins is not None) and yrot_success_counts:
+                from randomisation import LegoBrickRandomisation
+                brick_rand = next((r for r in env.randomizers if isinstance(r, LegoBrickRandomisation)), None)
+                print(f"=======================================================")
+                print(f"  [Worker {args.worker_id}] Stratified Y-Rotation Summary:")
+                sorted_yrot_bins = sorted(yrot_success_counts.keys())
+                for b in sorted_yrot_bins:
+                    label = brick_rand.get_yrot_bin_label(b) if brick_rand else f"YRotBin {b}"
+                    print(f"    - {label}: {yrot_success_counts.get(b, 0)} episodes")
                 print(f"=======================================================\n")
 
         env.close()

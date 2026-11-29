@@ -89,6 +89,7 @@ def main():
     rot_to_episodes = {}
     cell_to_episodes = {}
     yaw_to_episodes = {}
+    yrot_to_episodes = {}
     unstratified_episodes = []
     seen_episodes = set()
 
@@ -107,6 +108,8 @@ def main():
                                 cell_to_episodes.setdefault(rec["cell_idx"], []).append(ep_idx)
                             elif rec.get("yaw_bin") is not None:
                                 yaw_to_episodes.setdefault(rec["yaw_bin"], []).append(ep_idx)
+                            elif rec.get("yrot_bin") is not None:
+                                yrot_to_episodes.setdefault(rec["yrot_bin"], []).append(ep_idx)
                             else:
                                 unstratified_episodes.append(ep_idx)
         except Exception as e:
@@ -121,7 +124,7 @@ def main():
     train_indices = []
     val_indices = []
 
-    has_stratification = bool(rot_to_episodes or cell_to_episodes or yaw_to_episodes)
+    has_stratification = bool(rot_to_episodes or cell_to_episodes or yaw_to_episodes or yrot_to_episodes)
     if has_stratification:
         print(f"[Stratified Split] Partitioning {total_episodes} episodes across metadata strata (val_ratio={args.val_ratio}):")
 
@@ -169,7 +172,23 @@ def main():
                 train_indices.extend(y_train)
                 print(f"    - Octant {y}: {len(y_train)} train, {len(y_val)} val (Total: {len(eps)})")
 
-        # 3. Handle unstratified episodes if any
+        # 3. Stratify by discrete Y-rotation (pitch) bins (e.g. Y-rotation episodes)
+        if yrot_to_episodes:
+            yrot_total = sum(len(v) for v in yrot_to_episodes.values())
+            print(f"  --- Discrete Y-Rotation Strata ({yrot_total} eps across {len(yrot_to_episodes)} bins) ---")
+            for yr in sorted(yrot_to_episodes.keys()):
+                eps = list(yrot_to_episodes[yr])
+                rng.shuffle(eps)
+                yr_val_count = max(1, int(round(len(eps) * args.val_ratio))) if len(eps) > 3 and args.val_ratio > 0 else 0
+                yr_val = eps[:yr_val_count]
+                yr_train = eps[yr_val_count:]
+                val_indices.extend(yr_val)
+                train_indices.extend(yr_train)
+                yrot_names = {0: "0° Flat", 1: "90° Pitch", 2: "180° Flip", 3: "270° Pitch"}
+                yr_label = yrot_names.get(yr, f"Bin {yr}")
+                print(f"    - YRotBin {yr} [{yr_label}]: {len(yr_train)} train, {len(yr_val)} val (Total: {len(eps)})")
+
+        # 4. Handle unstratified episodes if any
         if unstratified_episodes:
             eps = list(unstratified_episodes)
             rng.shuffle(eps)

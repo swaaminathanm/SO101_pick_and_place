@@ -10,12 +10,10 @@ brick resting faces / X-axis rotation bins:
 
 Outputs:
   - Comprehensive per-bin performance table (Success Rate, Joint MAE, Gripper 3D Error)
-  - Per-episode phase CSV (episodes.csv), no PNG plots are written
 """
 
 import os
 import sys
-import csv
 import argparse
 import datetime
 import numpy as np
@@ -158,15 +156,13 @@ parser.add_argument(
 parser.add_argument("--chunk-size", type=int, default=50, help="Future action chunk size (default: 50)")
 parser.add_argument("--action-dim", type=int, default=6, help="Action dimension (default: 6)")
 parser.add_argument("--phase-metrics", dest="phase_metrics", action="store_true", default=True,
-                    help="Log one row per episode to eval_logs/<exp>/<timestamp>/episodes.csv (default: on)")
+                    help="Print per-episode phase grasp distance to stdout (default: on)")
 parser.add_argument("--no-phase-metrics", dest="phase_metrics", action="store_false",
-                    help="Disable the per-episode episodes.csv log")
+                    help="Disable the per-episode phase metric output")
 parser.add_argument("--gripper-effort", type=float, default=0.3,
                     help="Gripper max effort (N*m) on the sim drive (default: 0.3)")
 parser.add_argument("--closed-pos", type=float, default=None,
                     help="Override the controller's closed jaw position in rad (default: controller default -0.10)")
-parser.add_argument("--eval-log-dir", type=str, default="eval_logs",
-                    help="Base directory for the per-episode CSV: <dir>/<exp>/<timestamp>/ (default: eval_logs)")
 add_common_eval_args(parser)
 
 if "-h" in sys.argv or "--help" in sys.argv:
@@ -189,7 +185,7 @@ from models.processor import RobotObservationProcessor
 from models.temporal_ensemble import TemporalEnsembleBuffer
 from motion import SO101PickPlaceController
 
-# Per-episode grasp metric, written to eval_logs/<exp>/<timestamp>/episodes.csv.
+# Per-episode grasp metric.
 _PHASE_CLOSE_RAD = 0.5       # jaw angle that counts as "closing" (open=1.2, closed=-0.13)
 _PHASE_SETTLE_STEPS = 20     # control steps after the close starts before measuring
 
@@ -291,22 +287,6 @@ def main():
 
     exp_name = resolve_exp_name(checkpoint_path, args.exp_name)
     run_timestamp = make_run_timestamp()
-    eval_log_root = (
-        args.eval_log_dir
-        if os.path.isabs(args.eval_log_dir)
-        else os.path.join(PROJECT_ROOT, args.eval_log_dir)
-    )
-    run_log_dir = os.path.join(eval_log_root, exp_name, run_timestamp)
-    csv_file = None
-    csv_writer = None
-    csv_path = None
-    if args.phase_metrics:
-        os.makedirs(run_log_dir, exist_ok=True)
-        csv_path = os.path.join(run_log_dir, "episodes.csv")
-        csv_file = open(csv_path, "w", newline="")
-        csv_writer = csv.writer(csv_file)
-        csv_writer.writerow(["episode", "success", "diff_tool_brick_mm", "x_rot_bin", "yaw_bin"])
-        csv_file.flush()
 
     ensembler = TemporalEnsembleBuffer(
         chunk_size=args.chunk_size,
@@ -377,7 +357,6 @@ def main():
     print(f"  Shadow Agent:       {shadow_agent.upper()}")
     print(f"  Checkpoint:         {checkpoint_path}")
     print(f"  Eval Videos:        {args.save_videos} -> {os.path.join(args.video_dir, exp_name, run_timestamp)}")
-    print(f"  Episode CSV:        {csv_path if csv_path else 'disabled'}")
     print(f"  Target Bins:        {target_bins} {[rot_labels[b] for b in target_bins]}")
     print(f"  Trials per Bin:     {args.trials_per_bin}")
     print(f"  Total Episodes:     {total_eval_episodes}")
@@ -490,9 +469,6 @@ def main():
 
         if phase_records is not None:
             diff_mm = _diff_tool_brick_mm(phase_records)
-            if csv_writer is not None:
-                csv_writer.writerow([ep_num, int(terminated), f"{diff_mm:.3f}", int(active_rot_bin), int(yaw_bin)])
-                csv_file.flush()
             print(f"  >>> Phase: diff_tool_brick={diff_mm:.1f}mm | yaw_bin={yaw_bin}")
 
         if not terminated:
@@ -540,7 +516,7 @@ def main():
     # Evaluation Summary
     success_rate = 100.0 * success_count / max(1, total_eval_episodes)
     print("\n" + "=" * 75)
-    print("  OVERALL ROTATION EVALUATION SUMMARY")
+    print("  OVERALL X-ROTATION EVALUATION SUMMARY")
     print(f"  Execution Mode:            {mode_desc}")
     print(f"  Total Episodes:            {total_eval_episodes}")
     print(f"  Successes:                 {success_count}")
@@ -571,10 +547,6 @@ def main():
         print(f"  {r_bin:02d}   | {r_label:32s} | {s_rate:5.1f}% ({s}/{t})      | {mae_deg_str:>10s} | {ee_cm_str:>9s}")
 
     print("  -----+----------------------------------+------------------+------------+---------\n")
-
-    if csv_file is not None:
-        csv_file.close()
-        print(f"  >>> Per-episode CSV: {csv_path}")
 
     env.close()
     simulation_app.close()

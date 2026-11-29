@@ -53,6 +53,8 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         num_yaw_bins: int = 8,
         stratify_rot: bool = False,
         num_xrot_bins: int = 4,
+        stratify_yrot: bool = False,
+        num_yrot_bins: int = 4,
     ):
         super().__init__()
         self.simulation_app = simulation_app
@@ -75,6 +77,8 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         self.num_yaw_bins = num_yaw_bins
         self.stratify_rot = stratify_rot
         self.num_xrot_bins = num_xrot_bins
+        self.stratify_yrot = stratify_yrot
+        self.num_yrot_bins = num_yrot_bins
 
         self._current_step = 0
         self._episode_count = 0
@@ -189,6 +193,7 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
                 stratify_yaw=self.stratify_yaw,
                 num_yaw_bins=self.num_yaw_bins,
                 stratify_rot=self.stratify_rot,
+                stratify_yrot=self.stratify_yrot,
             )
             self.randomizers.append(brick_rand)
 
@@ -308,9 +313,17 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         cell_idx = options.get("cell_idx", None) if options else None
         yaw_bin = options.get("yaw_bin", None) if options else None
         rot_bin = options.get("rot_bin", None) if options else None
+        yrot_bin = options.get("yrot_bin", None) if options else None
 
-        # Domain randomization (brick position, bin position, light intensity, arm home pose)
-        self.sim_env.reset_domain(episode_id=episode_id, cell_idx=cell_idx, yaw_bin=yaw_bin, rot_bin=rot_bin)
+        # Domain randomization (brick position, bin position, light intensity, arm home pose, and
+        # optional stratified brick cell / yaw octant / X-rotation / Y-rotation bins)
+        self.sim_env.reset_domain(
+            episode_id=episode_id,
+            cell_idx=cell_idx,
+            yaw_bin=yaw_bin,
+            rot_bin=rot_bin,
+            yrot_bin=yrot_bin,
+        )
 
         # Step physics a few frames to let objects settle on the tabletop
         for _ in range(10):
@@ -329,6 +342,8 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         active_rot_bin = getattr(brick_rand, "last_rot_bin", None) if brick_rand else None
         active_rot_deg = getattr(brick_rand, "last_rot_deg", None) if brick_rand else None
         active_rot_label = brick_rand.get_rot_bin_label(active_rot_bin) if (brick_rand and active_rot_bin is not None) else None
+        active_yrot_bin = getattr(brick_rand, "last_yrot_bin", None) if brick_rand else None
+        active_yrot_label = brick_rand.get_yrot_bin_label(active_yrot_bin) if (brick_rand and active_yrot_bin is not None) else None
 
         info = {
             "is_success": False,
@@ -341,6 +356,8 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             "rot_bin": active_rot_bin,
             "rot_deg": active_rot_deg,
             "rot_label": active_rot_label,
+            "yrot_bin": active_yrot_bin,
+            "yrot_label": active_yrot_label,
         }
         return obs, info
 
