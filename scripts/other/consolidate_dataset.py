@@ -89,8 +89,10 @@ def select_dataset_episodes(d_dir: str, max_count: Optional[int] = None) -> List
                             cell_idx = rec["cell_idx"]
                         elif rec.get("yaw_bin") is not None:
                             cell_idx = rec["yaw_bin"]
+                        elif rec.get("yrot_bin") is not None:
+                            cell_idx = rec["yrot_bin"]
                         else:
-                            cell_idx = rec.get("yrot_bin")
+                            cell_idx = rec.get("bin_cell_idx")
                         if ep_idx is not None and cell_idx is not None and ep_idx in ep_indices:
                             cell_to_eps.setdefault(cell_idx, []).append(ep_idx)
         except Exception as e:
@@ -274,6 +276,12 @@ def merge_datasets(dataset_specs: List[str], output_dir: str):
                 meta_dict["yrot_bin"] = orig_meta["yrot_bin"]
             if "yrot_label" in orig_meta:
                 meta_dict["yrot_label"] = orig_meta["yrot_label"]
+            if "bin_cell_idx" in orig_meta:
+                meta_dict["bin_cell_idx"] = orig_meta["bin_cell_idx"]
+            if "bin_cell_label" in orig_meta:
+                meta_dict["bin_cell_label"] = orig_meta["bin_cell_label"]
+            if "bin_yaw_deg" in orig_meta:
+                meta_dict["bin_yaw_deg"] = orig_meta["bin_yaw_deg"]
             merged_episodes_meta.append(meta_dict)
 
             global_frame_idx += ep_len
@@ -353,6 +361,19 @@ def merge_datasets(dataset_specs: List[str], output_dir: str):
             lbl = next((m.get("cell_label", "") for m in merged_episodes_meta if m.get("cell_idx") == c), "")
             lbl_str = f" ({lbl})" if lbl else ""
             print(f"    - Cell {c:02d}{lbl_str}: {strat_counts[c]} episodes")
+
+    bin_strat_counts = {}
+    for meta in merged_episodes_meta:
+        if "bin_cell_idx" in meta:
+            bc = meta["bin_cell_idx"]
+            bin_strat_counts[bc] = bin_strat_counts.get(bc, 0) + 1
+
+    if bin_strat_counts:
+        print("\n  Merged Stratified Bin Cell Distribution:")
+        for bc in sorted(bin_strat_counts.keys()):
+            lbl = next((m.get("bin_cell_label", "") for m in merged_episodes_meta if m.get("bin_cell_idx") == bc), "")
+            lbl_str = f" ({lbl})" if lbl else ""
+            print(f"    - BinCell {bc:02d}{lbl_str}: {bin_strat_counts[bc]} episodes")
     print(f"=======================================================\n")
 
 
@@ -476,6 +497,12 @@ def consolidate(output_base: str, keep_worker_dirs: bool = False):
                 meta_dict["yrot_bin"] = orig_meta["yrot_bin"]
             if "yrot_label" in orig_meta:
                 meta_dict["yrot_label"] = orig_meta["yrot_label"]
+            if "bin_cell_idx" in orig_meta:
+                meta_dict["bin_cell_idx"] = orig_meta["bin_cell_idx"]
+            if "bin_cell_label" in orig_meta:
+                meta_dict["bin_cell_label"] = orig_meta["bin_cell_label"]
+            if "bin_yaw_deg" in orig_meta:
+                meta_dict["bin_yaw_deg"] = orig_meta["bin_yaw_deg"]
             merged_episodes_meta.append(meta_dict)
 
             global_frame_idx += ep_len
@@ -548,6 +575,19 @@ def consolidate(output_base: str, keep_worker_dirs: bool = False):
             lbl = next((m.get("cell_label", "") for m in merged_episodes_meta if m.get("cell_idx") == c), "")
             lbl_str = f" ({lbl})" if lbl else ""
             print(f"    - Cell {c:02d}{lbl_str}: {strat_counts[c]} episodes")
+
+    bin_strat_counts = {}
+    for meta in merged_episodes_meta:
+        if "bin_cell_idx" in meta:
+            bc = meta["bin_cell_idx"]
+            bin_strat_counts[bc] = bin_strat_counts.get(bc, 0) + 1
+
+    if bin_strat_counts:
+        print("\n  Consolidated Stratified Bin Cell Distribution:")
+        for bc in sorted(bin_strat_counts.keys()):
+            lbl = next((m.get("bin_cell_label", "") for m in merged_episodes_meta if m.get("bin_cell_idx") == bc), "")
+            lbl_str = f" ({lbl})" if lbl else ""
+            print(f"    - BinCell {bc:02d}{lbl_str}: {bin_strat_counts[bc]} episodes")
     print(f"=======================================================\n")
 
 

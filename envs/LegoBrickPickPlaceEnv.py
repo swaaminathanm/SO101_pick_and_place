@@ -599,7 +599,15 @@ class LegoBrickPickPlaceEnv:
         """Alias for is_brick_in_bin() to evaluate pick-and-place task success."""
         return self.is_brick_in_bin(brick_idx=brick_idx)
 
-    def reset_domain(self, episode_id: int | None = None, cell_idx: int | None = None, yaw_bin: int | None = None, rot_bin: int | None = None, yrot_bin: int | None = None):
+    def reset_domain(
+        self,
+        episode_id: int | None = None,
+        cell_idx: int | None = None,
+        yaw_bin: int | None = None,
+        rot_bin: int | None = None,
+        yrot_bin: int | None = None,
+        bin_cell_idx: int | None = None,
+    ):
         """Domain randomization applied at each episode reset for single red brick."""
         if episode_id is not None:
             self._episode_id = episode_id
@@ -663,6 +671,8 @@ class LegoBrickPickPlaceEnv:
         for r in self.randomizers:
             if isinstance(r, LegoBrickRandomisation):
                 r.step(cell_idx=cell_idx, yaw_bin=yaw_bin, rot_bin=rot_bin, yrot_bin=yrot_bin)
+            elif isinstance(r, BinRandomisation):
+                r.step(cell_idx=bin_cell_idx)
             else:
                 r.step()
 

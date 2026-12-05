@@ -55,6 +55,10 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         num_xrot_bins: int = 4,
         stratify_yrot: bool = False,
         num_yrot_bins: int = 4,
+        stratify_bin_pos: bool = False,
+        bin_grid_cells_x: int = 3,
+        bin_grid_cells_y: int = 3,
+        bin_z_rot_range: Optional[Tuple[float, float]] = None,
     ):
         super().__init__()
         self.simulation_app = simulation_app
@@ -79,6 +83,10 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         self.num_xrot_bins = num_xrot_bins
         self.stratify_yrot = stratify_yrot
         self.num_yrot_bins = num_yrot_bins
+        self.stratify_bin_pos = stratify_bin_pos
+        self.bin_grid_cells_x = bin_grid_cells_x
+        self.bin_grid_cells_y = bin_grid_cells_y
+        self.bin_z_rot_range = bin_z_rot_range
 
         self._current_step = 0
         self._episode_count = 0
@@ -198,10 +206,17 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             self.randomizers.append(brick_rand)
 
             # 2. Bin Randomizer
-            if self.randomize_bin:
-                self.randomizers.append(
-                    BinRandomisation(bin_prim_path=BIN_PRIM_PATH, debug_draw=self.debug_draw)
-                )
+            if self.randomize_bin or self.stratify_bin_pos:
+                bin_rand_kwargs = {
+                    "bin_prim_path": BIN_PRIM_PATH,
+                    "debug_draw": self.debug_draw,
+                    "stratify": self.stratify_bin_pos,
+                    "grid_cells_x": self.bin_grid_cells_x,
+                    "grid_cells_y": self.bin_grid_cells_y,
+                }
+                if self.bin_z_rot_range is not None:
+                    bin_rand_kwargs["z_rot_range"] = self.bin_z_rot_range
+                self.randomizers.append(BinRandomisation(**bin_rand_kwargs))
 
             # 3. Tabletop Lighting Randomizer
             if self.randomize_lighting:
@@ -314,15 +329,17 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         yaw_bin = options.get("yaw_bin", None) if options else None
         rot_bin = options.get("rot_bin", None) if options else None
         yrot_bin = options.get("yrot_bin", None) if options else None
+        bin_cell_idx = options.get("bin_cell_idx", None) if options else None
 
         # Domain randomization (brick position, bin position, light intensity, arm home pose, and
-        # optional stratified brick cell / yaw octant / X-rotation / Y-rotation bins)
+        # optional stratified brick cell / yaw octant / X-rotation / Y-rotation / bin cell bins)
         self.sim_env.reset_domain(
             episode_id=episode_id,
             cell_idx=cell_idx,
             yaw_bin=yaw_bin,
             rot_bin=rot_bin,
             yrot_bin=yrot_bin,
+            bin_cell_idx=bin_cell_idx,
         )
 
         # Step physics a few frames to let objects settle on the tabletop
@@ -333,8 +350,9 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
 
         obs = self._get_obs()
 
-        from randomisation import LegoBrickRandomisation
+        from randomisation import LegoBrickRandomisation, BinRandomisation
         brick_rand = next((r for r in self.randomizers if isinstance(r, LegoBrickRandomisation)), None)
+        bin_rand = next((r for r in self.randomizers if isinstance(r, BinRandomisation)), None)
         active_cell = getattr(brick_rand, "last_cell_idx", None) if brick_rand else None
         active_yaw_bin = getattr(brick_rand, "last_yaw_bin", None) if brick_rand else None
         active_yaw_deg = getattr(brick_rand, "last_yaw_deg", None) if brick_rand else None
@@ -344,6 +362,10 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         active_rot_label = brick_rand.get_rot_bin_label(active_rot_bin) if (brick_rand and active_rot_bin is not None) else None
         active_yrot_bin = getattr(brick_rand, "last_yrot_bin", None) if brick_rand else None
         active_yrot_label = brick_rand.get_yrot_bin_label(active_yrot_bin) if (brick_rand and active_yrot_bin is not None) else None
+        active_bin_cell = getattr(bin_rand, "last_cell_idx", None) if bin_rand else None
+        active_bin_cell_label = bin_rand.get_cell_label(active_bin_cell) if (bin_rand and active_bin_cell is not None) else None
+        active_bin_yaw_deg = getattr(bin_rand, "last_yaw_deg", None) if bin_rand else None
+        active_bin_pos = getattr(bin_rand, "last_pos", None) if bin_rand else None
 
         info = {
             "is_success": False,
@@ -358,6 +380,10 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             "rot_label": active_rot_label,
             "yrot_bin": active_yrot_bin,
             "yrot_label": active_yrot_label,
+            "bin_cell_idx": active_bin_cell,
+            "bin_cell_label": active_bin_cell_label,
+            "bin_yaw_deg": active_bin_yaw_deg,
+            "bin_pos": active_bin_pos.tolist() if active_bin_pos is not None else None,
         }
         return obs, info
 

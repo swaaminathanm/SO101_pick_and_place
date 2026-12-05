@@ -82,8 +82,27 @@ parser.add_argument("--num-yrot-bins", dest="num_yrot_bins", type=int, default=4
                     help="Number of discrete Y-rotation bins (default: 4: [0, 90, 180, 270])")
 parser.add_argument("--target-yrot-bins", dest="target_yrot_bins", type=int, nargs="+", default=None,
                     help="Specific Y-rotation bin indices to collect data for (e.g. --target-yrot-bins 1 2 3)")
+parser.add_argument("--stratify-bin-pos", action="store_true", default=False,
+                    help="Enable cell-based grid stratification for bin position (default: False)")
+parser.add_argument("--target-bin-cells", "--bin-cells", dest="target_bin_cells", type=int, nargs="+", default=None,
+                    help="Specific bin grid cell indices to collect data for (e.g. --target-bin-cells 0 1 2)")
+parser.add_argument("--bin-grid-cells-x", type=int, default=3, help="Bin grid cells along X axis (default: 3)")
+parser.add_argument("--bin-grid-cells-y", type=int, default=3, help="Bin grid cells along Y axis (default: 3)")
+parser.add_argument("--randomize-bin-yaw", dest="randomize_bin_yaw", action="store_true", default=True,
+                    help="Randomize bin tabletop yaw rotation 0-360 deg (default: True)")
+parser.add_argument("--no-randomize-bin-yaw", dest="randomize_bin_yaw", action="store_false",
+                    help="Keep fixed bin tabletop yaw rotation (0 deg)")
 parser.add_argument("--debug-draw", action="store_true", default=False, help="Enable viewport debug draw lines (default: False)")
 args, _ = parser.parse_known_args()
+
+if args.target_bin_cells is not None:
+    _total_bin_cells = max(1, args.bin_grid_cells_x) * max(1, args.bin_grid_cells_y)
+    _invalid_bin_cells = [c for c in args.target_bin_cells if not (0 <= int(c) < _total_bin_cells)]
+    if _invalid_bin_cells:
+        parser.error(
+            f"--target-bin-cells {_invalid_bin_cells} out of range: valid indices are "
+            f"0..{_total_bin_cells - 1} for a {args.bin_grid_cells_x}x{args.bin_grid_cells_y} bin grid."
+        )
 
 
 def _get_num_gpus() -> int:
@@ -131,6 +150,16 @@ def _build_worker_flags(parsed_args: argparse.Namespace) -> list[str]:
         flags.extend(["--stratify-yrot", "--num-yrot-bins", str(parsed_args.num_yrot_bins)])
         if parsed_args.target_yrot_bins is not None:
             flags.extend(["--target-yrot-bins", *[str(b) for b in parsed_args.target_yrot_bins]])
+    if parsed_args.stratify_bin_pos or parsed_args.target_bin_cells is not None:
+        flags.extend([
+            "--stratify-bin-pos",
+            "--bin-grid-cells-x", str(parsed_args.bin_grid_cells_x),
+            "--bin-grid-cells-y", str(parsed_args.bin_grid_cells_y),
+        ])
+        if parsed_args.target_bin_cells is not None:
+            flags.extend(["--target-bin-cells", *[str(c) for c in parsed_args.target_bin_cells]])
+    if not parsed_args.randomize_bin_yaw:
+        flags.append("--no-randomize-bin-yaw")
     return flags
 
 
@@ -338,7 +367,7 @@ def main():
         randomize=True,
         brick_rot=args.brick_rot,
         randomize_color=args.randomize_color,
-        randomize_bin=args.randomize_bin,
+        randomize_bin=args.randomize_bin or args.stratify_bin_pos or (args.target_bin_cells is not None),
         randomize_lighting=args.randomize_lighting,
         randomize_brick_pos=args.randomize_brick_pos or (args.target_cells is not None),
         debug_draw=args.debug_draw,
@@ -351,6 +380,10 @@ def main():
         num_xrot_bins=args.num_xrot_bins,
         stratify_yrot=args.stratify_yrot or (args.target_yrot_bins is not None),
         num_yrot_bins=args.num_yrot_bins,
+        stratify_bin_pos=args.stratify_bin_pos or (args.target_bin_cells is not None),
+        bin_grid_cells_x=args.bin_grid_cells_x,
+        bin_grid_cells_y=args.bin_grid_cells_y,
+        bin_z_rot_range=(0.0, 360.0) if args.randomize_bin_yaw else (0.0, 0.0),
     )
 
     # 2. Setup cuMotion Pick-and-Place Expert Controller
@@ -449,6 +482,19 @@ def main():
         yrot_schedule = None
         yrot_success_counts = None
 
+    if args.stratify_bin_pos or args.target_bin_cells is not None:
+        total_bin_cells = args.bin_grid_cells_x * args.bin_grid_cells_y
+        if args.target_bin_cells:
+            target_bin_cell_list = [int(c) % total_bin_cells for c in args.target_bin_cells]
+            bin_cell_schedule, bin_cell_success_counts = _build_stratified_schedule(target_bin_cell_list)
+            print(f"  [Worker {args.worker_id}] Targeted Bin Cell Collection: Enabled for cells {target_bin_cell_list}")
+        else:
+            bin_cell_schedule, bin_cell_success_counts = _build_stratified_schedule(list(range(total_bin_cells)))
+            print(f"  [Worker {args.worker_id}] Bin Cell Stratification: Enabled ({args.bin_grid_cells_x}x{args.bin_grid_cells_y} = {total_bin_cells} cells)")
+    else:
+        bin_cell_schedule = None
+        bin_cell_success_counts = None
+
     try:
         while successful_episodes < args.num_episodes and simulation_app.is_running():
             ep_idx = successful_episodes
@@ -464,6 +510,8 @@ def main():
                 reset_options["rot_bin"] = rot_schedule[successful_episodes]
             if yrot_schedule is not None:
                 reset_options["yrot_bin"] = yrot_schedule[successful_episodes]
+            if bin_cell_schedule is not None:
+                reset_options["bin_cell_idx"] = bin_cell_schedule[successful_episodes]
 
             obs, info = env.reset(seed=current_seed, options=reset_options)
             controller.reset(episode_id=ep_idx)
@@ -477,6 +525,9 @@ def main():
             active_rot_label = info.get("rot_label")
             active_yrot_bin = info.get("yrot_bin")
             active_yrot_label = info.get("yrot_label")
+            active_bin_cell = info.get("bin_cell_idx")
+            active_bin_cell_label = info.get("bin_cell_label")
+            active_bin_yaw_deg = info.get("bin_yaw_deg")
 
             cell_str = f" [Cell {active_cell}]" if active_cell is not None else ""
             yaw_str = f" [{active_yaw_label}]" if active_yaw_label is not None else (
@@ -488,7 +539,10 @@ def main():
             yrot_str = f" [{active_yrot_label}]" if active_yrot_label is not None else (
                 f" [YRotBin {active_yrot_bin}]" if active_yrot_bin is not None else ""
             )
-            print(f"\n[Worker {args.worker_id}] >>> Starting Episode {ep_idx + 1}/{args.num_episodes}{cell_str}{yaw_str}{rot_str}{yrot_str} (Attempt {attempt_idx})...")
+            bin_cell_str = f" [Bin {active_bin_cell_label}]" if active_bin_cell_label is not None else (
+                f" [BinCell {active_bin_cell}]" if active_bin_cell is not None else ""
+            )
+            print(f"\n[Worker {args.worker_id}] >>> Starting Episode {ep_idx + 1}/{args.num_episodes}{cell_str}{yaw_str}{rot_str}{yrot_str}{bin_cell_str} (Attempt {attempt_idx})...")
 
             ep_overhead_frames = []
             ep_wrist_frames = []
@@ -579,8 +633,9 @@ def main():
                     "tasks": ["Pick up the red Lego brick and place it into the bin."],
                     "length": ep_length,
                 }
-                from randomisation import LegoBrickRandomisation
+                from randomisation import LegoBrickRandomisation, BinRandomisation
                 brick_rand = next((r for r in env.randomizers if isinstance(r, LegoBrickRandomisation)), None)
+                bin_rand = next((r for r in env.randomizers if isinstance(r, BinRandomisation)), None)
 
                 if active_cell is not None:
                     meta_record["cell_idx"] = int(active_cell)
@@ -606,6 +661,13 @@ def main():
                     if brick_rand:
                         meta_record["yrot_label"] = brick_rand.get_yrot_bin_label(active_yrot_bin)
 
+                if active_bin_cell is not None:
+                    meta_record["bin_cell_idx"] = int(active_bin_cell)
+                    if bin_rand:
+                        meta_record["bin_cell_label"] = bin_rand.get_cell_label(active_bin_cell)
+                if active_bin_yaw_deg is not None:
+                    meta_record["bin_yaw_deg"] = float(active_bin_yaw_deg)
+
                 episodes_meta.append(meta_record)
 
                 global_frame_index += ep_length
@@ -624,6 +686,9 @@ def main():
                 if yrot_schedule is not None and active_yrot_bin is not None:
                     yrot_success_counts[active_yrot_bin] = yrot_success_counts.get(active_yrot_bin, 0) + 1
                     log_details.append(f"YRotBin {active_yrot_bin}: {yrot_success_counts[active_yrot_bin]} eps")
+                if bin_cell_schedule is not None and active_bin_cell is not None:
+                    bin_cell_success_counts[active_bin_cell] = bin_cell_success_counts.get(active_bin_cell, 0) + 1
+                    log_details.append(f"BinCell {active_bin_cell}: {bin_cell_success_counts[active_bin_cell]} eps")
 
                 details_str = f" | {', '.join(log_details)}" if log_details else ""
                 print(f"  [Worker {args.worker_id}] [SUCCESS] Episode {ep_idx:06d} saved ({ep_length} frames){details_str} -> {parquet_path}")
@@ -715,6 +780,16 @@ def main():
                 for b in sorted_yrot_bins:
                     label = brick_rand.get_yrot_bin_label(b) if brick_rand else f"YRotBin {b}"
                     print(f"    - {label}: {yrot_success_counts.get(b, 0)} episodes")
+                print(f"=======================================================\n")
+
+            if (args.stratify_bin_pos or args.target_bin_cells is not None) and bin_cell_success_counts:
+                from randomisation import BinRandomisation
+                bin_rand = next((r for r in env.randomizers if isinstance(r, BinRandomisation)), None)
+                print(f"=======================================================")
+                print(f"  [Worker {args.worker_id}] Stratified Bin Cell Summary:")
+                for c in sorted(bin_cell_success_counts.keys()):
+                    label = bin_rand.get_cell_label(c) if bin_rand else f"BinCell {c:02d}"
+                    print(f"    - {label}: {bin_cell_success_counts.get(c, 0)} episodes")
                 print(f"=======================================================\n")
 
         env.close()

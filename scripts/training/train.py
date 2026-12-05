@@ -90,6 +90,7 @@ def main():
     cell_to_episodes = {}
     yaw_to_episodes = {}
     yrot_to_episodes = {}
+    bin_cell_to_episodes = {}
     unstratified_episodes = []
     seen_episodes = set()
 
@@ -110,6 +111,8 @@ def main():
                                 yaw_to_episodes.setdefault(rec["yaw_bin"], []).append(ep_idx)
                             elif rec.get("yrot_bin") is not None:
                                 yrot_to_episodes.setdefault(rec["yrot_bin"], []).append(ep_idx)
+                            elif rec.get("bin_cell_idx") is not None:
+                                bin_cell_to_episodes.setdefault(rec["bin_cell_idx"], []).append(ep_idx)
                             else:
                                 unstratified_episodes.append(ep_idx)
         except Exception as e:
@@ -124,7 +127,9 @@ def main():
     train_indices = []
     val_indices = []
 
-    has_stratification = bool(rot_to_episodes or cell_to_episodes or yaw_to_episodes or yrot_to_episodes)
+    has_stratification = bool(
+        rot_to_episodes or cell_to_episodes or yaw_to_episodes or yrot_to_episodes or bin_cell_to_episodes
+    )
     if has_stratification:
         print(f"[Stratified Split] Partitioning {total_episodes} episodes across metadata strata (val_ratio={args.val_ratio}):")
 
@@ -188,7 +193,21 @@ def main():
                 yr_label = yrot_names.get(yr, f"Bin {yr}")
                 print(f"    - YRotBin {yr} [{yr_label}]: {len(yr_train)} train, {len(yr_val)} val (Total: {len(eps)})")
 
-        # 4. Handle unstratified episodes if any
+        # 4. Stratify by bin position cells
+        if bin_cell_to_episodes:
+            bin_total = sum(len(v) for v in bin_cell_to_episodes.values())
+            print(f"  --- Bin Position Cell Strata ({bin_total} eps across {len(bin_cell_to_episodes)} cells) ---")
+            for bc in sorted(bin_cell_to_episodes.keys()):
+                eps = list(bin_cell_to_episodes[bc])
+                rng.shuffle(eps)
+                bc_val_count = max(1, int(round(len(eps) * args.val_ratio))) if len(eps) > 3 and args.val_ratio > 0 else 0
+                bc_val = eps[:bc_val_count]
+                bc_train = eps[bc_val_count:]
+                val_indices.extend(bc_val)
+                train_indices.extend(bc_train)
+                print(f"    - BinCell {bc:02d}: {len(bc_train)} train, {len(bc_val)} val (Total: {len(eps)})")
+
+        # 5. Handle unstratified episodes if any
         if unstratified_episodes:
             eps = list(unstratified_episodes)
             rng.shuffle(eps)

@@ -35,6 +35,18 @@ parser.add_argument("--grid-cells-x", type=int, default=3, help="Grid cells alon
 parser.add_argument("--grid-cells-y", type=int, default=3, help="Grid cells along Y axis (default: 3)")
 parser.add_argument("--target-cells", "--cells", type=int, nargs="+", default=None,
                     help="Specific 0-based grid cells to cycle through, e.g. 2 5 6 (default: all cells)")
+parser.add_argument("--stratify-bin-pos", dest="stratify_bin_pos", action="store_true", default=True,
+                    help="Enable cell-based grid stratification for bin position (default: True)")
+parser.add_argument("--no-stratify-bin-pos", dest="stratify_bin_pos", action="store_false",
+                    help="Disable cell-based grid stratification for bin position")
+parser.add_argument("--bin-grid-cells-x", type=int, default=3, help="Bin grid cells along X axis (default: 3)")
+parser.add_argument("--bin-grid-cells-y", type=int, default=3, help="Bin grid cells along +Y axis (default: 3)")
+parser.add_argument("--target-bin-cells", "--bin-cells", type=int, nargs="+", default=None,
+                    help="Specific 0-based bin grid cells to cycle through, e.g. 0 4 8 (default: all cells)")
+parser.add_argument("--randomize-bin-yaw", dest="randomize_bin_yaw", action="store_true", default=True,
+                    help="Randomize bin tabletop yaw rotation 0-360 deg (default: True)")
+parser.add_argument("--no-randomize-bin-yaw", dest="randomize_bin_yaw", action="store_false",
+                    help="Keep fixed bin tabletop yaw rotation (0 deg)")
 parser.add_argument("--debug-draw", dest="debug_draw", action="store_true", default=True, help="Draw brick cell grid and bin bounding box in the viewport (default: True)")
 parser.add_argument("--no-debug-draw", dest="debug_draw", action="store_false", help="Disable brick and bin debug draw lines")
 parser.add_argument("--preview", dest="save_preview", action="store_true", default=True, help="Save live camera preview images (default: True)")
@@ -58,6 +70,17 @@ if args.target_cells:
         )
     if not args.randomize:
         parser.error("--target-cells requires domain randomization (remove --no-randomize).")
+
+if args.target_bin_cells:
+    total_bin_cells = args.bin_grid_cells_x * args.bin_grid_cells_y
+    invalid_bin = [c for c in args.target_bin_cells if not (0 <= c < total_bin_cells)]
+    if invalid_bin:
+        parser.error(
+            f"--target-bin-cells {invalid_bin} out of range: valid indices are "
+            f"0..{total_bin_cells - 1} for a {args.bin_grid_cells_x}x{args.bin_grid_cells_y} bin grid."
+        )
+    if not args.randomize:
+        parser.error("--target-bin-cells requires domain randomization (remove --no-randomize).")
 
 # Initialize Isaac Sim SimulationApp
 from isaacsim import SimulationApp
@@ -91,16 +114,24 @@ def main():
     has_target_cells = args.target_cells is not None
     effective_randomize_pos = args.randomize_brick_pos or has_target_cells
     effective_stratify_pos = args.stratify_pos or has_target_cells
+
+    has_target_bin_cells = args.target_bin_cells is not None
+    effective_randomize_bin = args.randomize_bin or has_target_bin_cells
+    effective_stratify_bin_pos = (args.stratify_bin_pos and effective_randomize_bin) or has_target_bin_cells
+    total_bin_cells = max(1, args.bin_grid_cells_x) * max(1, args.bin_grid_cells_y)
+
     print(f"\n[SO-101] Initializing simulation via Gymnasium environment...")
     print(f"  Headless:       {args.headless}")
     print(f"  Cameras:        {not args.no_cameras}")
     print(f"  Decimation:     {args.decimation} (Control Freq: {60 // args.decimation} Hz)")
     print(f"  Max Steps:      {args.max_steps}")
-    print(f"  Randomize:      {args.randomize} (Rot: {args.brick_rot}, Pos: {effective_randomize_pos}, Bin: {args.randomize_bin}, Light: {args.randomize_lighting}, Color: {args.randomize_color})")
+    print(f"  Randomize:      {args.randomize} (Rot: {args.brick_rot}, Pos: {effective_randomize_pos}, Bin: {effective_randomize_bin}, BinYaw: {args.randomize_bin_yaw}, Light: {args.randomize_lighting}, Color: {args.randomize_color})")
     print(f"  Stratify Pos:   {effective_stratify_pos} (Grid: {args.grid_cells_x}x{args.grid_cells_y} = {args.grid_cells_x * args.grid_cells_y} cells)")
     print(f"  Target Cells:   {args.target_cells if args.target_cells else 'all'}")
+    print(f"  Stratify Bin:   {effective_stratify_bin_pos} (Grid: {args.bin_grid_cells_x}x{args.bin_grid_cells_y} = {total_bin_cells} cells)")
+    print(f"  Target BinCell: {args.target_bin_cells if args.target_bin_cells else 'all'}")
     print(f"  Debug Draw:     {args.debug_draw} (brick cells + bin)")
-    print(f"  Bin Debug:      {args.debug_draw and args.randomize_bin} (requires randomize_bin)")
+    print(f"  Bin Debug:      {args.debug_draw and effective_randomize_bin} (requires randomize_bin)")
 
     # 1. Instantiate Gymnasium Environment
     env = SO101LegoPickPlaceGymEnv(
@@ -111,7 +142,7 @@ def main():
         randomize=args.randomize,
         brick_rot=args.brick_rot,
         randomize_color=args.randomize_color,
-        randomize_bin=args.randomize_bin,
+        randomize_bin=effective_randomize_bin,
         randomize_lighting=args.randomize_lighting,
         randomize_brick_pos=effective_randomize_pos,
         enable_cameras=not args.no_cameras,
@@ -119,6 +150,10 @@ def main():
         stratify_brick_pos=effective_stratify_pos,
         grid_cells_x=args.grid_cells_x,
         grid_cells_y=args.grid_cells_y,
+        stratify_bin_pos=effective_stratify_bin_pos,
+        bin_grid_cells_x=args.bin_grid_cells_x,
+        bin_grid_cells_y=args.bin_grid_cells_y,
+        bin_z_rot_range=(0.0, 360.0) if args.randomize_bin_yaw else (0.0, 0.0),
     )
 
     # 2. Setup Pick and Place Controller
@@ -157,16 +192,25 @@ def main():
             reset_options = {"episode_id": episode_idx}
             if args.target_cells:
                 reset_options["cell_idx"] = args.target_cells[(episode_idx - 1) % len(args.target_cells)]
+            if args.target_bin_cells:
+                reset_options["bin_cell_idx"] = args.target_bin_cells[(episode_idx - 1) % len(args.target_bin_cells)]
             reset_seed = (args.seed + episode_idx - 1) if args.seed is not None else None
             obs, info = env.reset(seed=reset_seed, options=reset_options)
             controller.reset(episode_id=episode_idx)
 
             active_cell = info.get("cell_idx", None)
-            from randomisation import LegoBrickRandomisation
+            active_bin_cell = info.get("bin_cell_idx", None)
+            from randomisation import LegoBrickRandomisation, BinRandomisation
             brick_rand = next((r for r in env.randomizers if isinstance(r, LegoBrickRandomisation)), None)
+            bin_rand = next((r for r in env.randomizers if isinstance(r, BinRandomisation)), None)
             if active_cell is not None and brick_rand:
                 label = brick_rand.get_cell_label(active_cell)
                 print(f"  [SO-101] Episode {episode_idx} | Active Stratified Cell: {label}")
+            if active_bin_cell is not None and bin_rand:
+                bin_label = bin_rand.get_cell_label(active_bin_cell)
+                bin_yaw = info.get("bin_yaw_deg")
+                yaw_str = f" (Yaw: {bin_yaw:.1f}°)" if bin_yaw is not None else ""
+                print(f"  [SO-101] Episode {episode_idx} | Active Stratified Bin Cell: {bin_label}{yaw_str}")
 
             step = 0
             while simulation_app.is_running():
