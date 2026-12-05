@@ -136,14 +136,14 @@ class BinRandomisation:
         # 6. Update USD stage attributes so USD stage matches PhysX exactly
         translate_attr = bin_prim.GetAttribute("xformOp:translate")
         if translate_attr and translate_attr.IsValid():
-            t_type = str(translate_attr.GetTypeName())
-            vec = Gf.Vec3d(float(x), float(y), float(center_z)) if ("Vec3d" in t_type or "double" in t_type) else Gf.Vec3f(float(x), float(y), float(center_z))
+            t_type = str(translate_attr.GetTypeName()).lower()
+            vec = Gf.Vec3d(float(x), float(y), float(center_z)) if ("vec3d" in t_type or "double" in t_type) else Gf.Vec3f(float(x), float(y), float(center_z))
             translate_attr.Set(vec)
 
         orient_attr = bin_prim.GetAttribute("xformOp:orient")
         if orient_attr and orient_attr.IsValid():
-            o_type = str(orient_attr.GetTypeName())
-            if "Quatd" in o_type:
+            o_type = str(orient_attr.GetTypeName()).lower()
+            if "quatd" in o_type or "double" in o_type:
                 orient_attr.Set(Gf.Quatd(quat_wxyz[0], Gf.Vec3d(quat_wxyz[1], quat_wxyz[2], quat_wxyz[3])))
             else:
                 orient_attr.Set(Gf.Quatf(quat_wxyz[0], Gf.Vec3f(quat_wxyz[1], quat_wxyz[2], quat_wxyz[3])))

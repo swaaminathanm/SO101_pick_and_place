@@ -10,7 +10,7 @@ from isaacsim.core.experimental.prims import Articulation, RigidPrim, XformPrim,
 from isaacsim.core.utils.viewports import set_camera_view
 from isaacsim.storage.native import get_assets_root_path
 import omni.replicator.core as rep
-from pxr import Usd, UsdPhysics, UsdGeom, UsdShade, Sdf, Gf
+from pxr import Usd, UsdPhysics, UsdGeom, Gf
 from cameras import SO101CameraRig
 from randomisation import LegoBrickRandomisation, BinRandomisation
 from envs.constants import (
@@ -57,8 +57,8 @@ LEGO_RED_USD_PATH = os.path.join(PROJECT_ROOT, "assets", "lego_brick_red.usd")
 LEGO_HALF_HEIGHT: float = LEGO_BRICK_HALF_HEIGHT      # Half-height at scale 0.10 (keeps bottom resting on mat)
 LEGO_RED_INIT_POS = [0.245, -0.065, WORKSPACE_HEIGHT + LEGO_HALF_HEIGHT]
 
-BIN_USD_PATH = os.path.join(PROJECT_ROOT, "assets", "D00935", "simready_usd", "D00935.usd")
-BIN_SCALE = 0.4
+BIN_USD_PATH = os.path.join(PROJECT_ROOT, "assets", "Bin.usd")
+BIN_SCALE = 1.0  # Bin.usd is baked to 108x72x36 mm in meters
 
 LEGO_SCALE = [0.10, 0.10, 0.10]
 # =========================================================================
@@ -419,20 +419,6 @@ class LegoBrickPickPlaceEnv:
                 mesh_api = UsdPhysics.MeshCollisionAPI.Apply(p)
                 mesh_api.CreateApproximationAttr().Set("convexDecomposition")
 
-        # Create and bind yellow plastic material to bin mesh
-        mat_path = Sdf.Path(f"{prim_path}/Looks/BinMaterial")
-        mat = UsdShade.Material.Define(stage, mat_path)
-        shader = UsdShade.Shader.Define(stage, mat_path.AppendChild("Shader"))
-        shader.CreateIdAttr("UsdPreviewSurface")
-        shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.965, 0.706, 0.180))
-        shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.35)
-        shader.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(0.0)
-        mat.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
-
-        mesh_prim = stage.GetPrimAtPath(f"{prim_path}/part_00/mesh_node")
-        if mesh_prim.IsValid():
-            UsdShade.MaterialBindingAPI(mesh_prim).Bind(mat, UsdShade.Tokens.strongerThanDescendants)
-
         # Save an XformPrim handle to directly update the USD stage transforms when the bin moves
         self.bin_xform = XformPrim(prim_path, reset_xform_op_properties=True)
         self.bin_xform.set_world_poses(positions=[position], orientations=[orientation])
@@ -602,7 +588,7 @@ class LegoBrickPickPlaceEnv:
         in_y = abs(local_pos[1]) <= (BIN_HALF_WIDTH - margin)
 
         # Check vertical bounds (Z): brick must be resting inside the bin, not hovering in gripper
-        # Bin base sits on table at b_pos[2], rim height is ~2 * BIN_HALF_HEIGHT (0.0375m)
+        # Bin base sits on table at b_pos[2], rim height is ~2 * BIN_HALF_HEIGHT (0.036m)
         z_min = b_pos[2] - 0.01
         z_max = b_pos[2] + 2.0 * BIN_HALF_HEIGHT + 0.02
         in_z = (z_min <= br_pos[2] <= z_max)

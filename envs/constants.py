@@ -42,10 +42,10 @@ WALL_COLOR: str = "#C19A6B"          # Classic kraft cardboard box brown
 LEGO_BRICK_HALF_EXTENTS: np.ndarray = np.array([0.00775, 0.01575, 0.005675], dtype=np.float32)
 LEGO_BRICK_HALF_HEIGHT: float = 0.0057
 
-# Bin half-dimensions at scale 0.4: [half_length (X), half_width (Y), half_height (Z)] (meters)
-# Mesh base size: [0.4281, 0.2905, 0.0936] -> scaled at 0.4: [0.1712, 0.1162, 0.0375]
-BIN_HALF_EXTENTS: np.ndarray = np.array([0.0856, 0.0581, 0.0187], dtype=np.float32)
-BIN_HALF_LENGTH: float = 0.0856
-BIN_HALF_WIDTH: float = 0.0581
-BIN_HALF_HEIGHT: float = 0.0187
+# Bin half-dimensions at scale 2/3: [half_length (X), half_width (Y), half_height (Z)] (meters)
+# Mesh base size (assets/Bin.usd): [0.162, 0.108, 0.054] -> scaled at 2/3: [0.108, 0.072, 0.036]
+BIN_HALF_EXTENTS: np.ndarray = np.array([0.054, 0.036, 0.018], dtype=np.float32)
+BIN_HALF_LENGTH: float = 0.054
+BIN_HALF_WIDTH: float = 0.036
+BIN_HALF_HEIGHT: float = 0.018
 
