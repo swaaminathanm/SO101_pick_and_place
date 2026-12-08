@@ -45,6 +45,8 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         randomize_lighting: bool = True,
         randomize_brick_pos: bool = True,
         enable_cameras: bool = True,
+        enable_overhead: bool = True,
+        enable_wrist: bool = True,
         debug_draw: bool = False,
         stratify_brick_pos: bool = False,
         grid_cells_x: int = 3,
@@ -73,6 +75,8 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         self.randomize_lighting = randomize_lighting
         self.randomize_brick_pos = randomize_brick_pos
         self.enable_cameras = enable_cameras
+        self.enable_overhead = enable_overhead
+        self.enable_wrist = enable_wrist
         self.debug_draw = debug_draw
         self.stratify_brick_pos = stratify_brick_pos
         self.grid_cells_x = grid_cells_x
@@ -228,6 +232,8 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             simulation_app=self.simulation_app,
             world_interface=self.world_interface,
             enable_cameras=self.enable_cameras,
+            enable_overhead=self.enable_overhead,
+            enable_wrist=self.enable_wrist,
             randomizers=self.randomizers,
         )
         self.sim_env.setup_scene()

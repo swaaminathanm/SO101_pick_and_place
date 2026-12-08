@@ -11,6 +11,7 @@ lerobot_dataset/
 notes/
 eval_plots/
 eval_videos/
+eval_logs/
 outputs/
 .hydra/
 checkpoints/

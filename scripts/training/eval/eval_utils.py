@@ -41,12 +41,37 @@ def add_common_eval_args(parser: argparse.ArgumentParser) -> None:
         help="Base directory for evaluation videos; stored in <video-dir>/<exp_name>/<timestamp>/ (default: 'eval_videos')",
     )
     parser.add_argument(
+        "--log-dir",
+        type=str,
+        default="eval_logs",
+        help="Base directory for per-episode precision metric CSVs; stored in <log-dir>/<exp_name>/<timestamp>/episodes.csv (default: 'eval_logs')",
+    )
+    parser.add_argument(
         "--save-videos",
         type=str,
         choices=["failures", "all", "none"],
         default="failures",
         help="Which episodes to save as MP4 videos (default: 'failures')",
     )
+    parser.add_argument(
+        "--hide-overhead",
+        action="store_true",
+        default=False,
+        help="Disable and hide the overhead camera (policy receives black frames)",
+    )
+    parser.add_argument(
+        "--hide-wrist",
+        action="store_true",
+        default=False,
+        help="Disable and hide the wrist camera (policy receives black frames)",
+    )
+
+
+def format_camera_status(args: argparse.Namespace) -> str:
+    """Returns a human-readable summary of which cameras are active vs. hidden."""
+    overhead_state = "HIDDEN" if getattr(args, "hide_overhead", False) else "ON"
+    wrist_state = "HIDDEN" if getattr(args, "hide_wrist", False) else "ON"
+    return f"Overhead={overhead_state} | Wrist={wrist_state}"
 
 
 def resolve_path(path: str, project_root: str) -> str:

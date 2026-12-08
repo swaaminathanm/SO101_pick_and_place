@@ -78,6 +78,8 @@ class LegoBrickPickPlaceEnv:
         simulation_app=None,
         world_interface=None,
         enable_cameras: bool = True,
+        enable_overhead: bool = True,
+        enable_wrist: bool = True,
         camera_resolution: tuple[int, int] = (1280, 720),
         randomizers: list[Any] | None = None,
         show_walls: bool = True,
@@ -85,13 +87,19 @@ class LegoBrickPickPlaceEnv:
         self.simulation_app = simulation_app
         self.world_interface = world_interface
         self.enable_cameras = enable_cameras
+        self.enable_overhead = enable_overhead
+        self.enable_wrist = enable_wrist
         self.camera_resolution = camera_resolution
         self.randomizers: list[Any] = list(randomizers) if randomizers is not None else []
         self.show_walls: bool = show_walls
 
         self._camera_rig: SO101CameraRig | None = None
         if self.enable_cameras:
-            self._camera_rig = SO101CameraRig(resolution=self.camera_resolution)
+            self._camera_rig = SO101CameraRig(
+                resolution=self.camera_resolution,
+                enable_overhead=self.enable_overhead,
+                enable_wrist=self.enable_wrist,
+            )
 
         # Prim paths bound from constants
         self._ROBOT_PRIM_PATH = ROBOT_PRIM_PATH
@@ -587,10 +595,10 @@ class LegoBrickPickPlaceEnv:
         in_x = abs(local_pos[0]) <= (BIN_HALF_LENGTH - margin)
         in_y = abs(local_pos[1]) <= (BIN_HALF_WIDTH - margin)
 
-        # Check vertical bounds (Z): brick must be resting inside the bin, not hovering in gripper
+        # Check vertical bounds (Z): brick must be resting inside the bin (below the 36mm rim), not hovering in gripper
         # Bin base sits on table at b_pos[2], rim height is ~2 * BIN_HALF_HEIGHT (0.036m)
         z_min = b_pos[2] - 0.01
-        z_max = b_pos[2] + 2.0 * BIN_HALF_HEIGHT + 0.02
+        z_max = b_pos[2] + 2.0 * BIN_HALF_HEIGHT - 0.006  # 30 mm (6 mm below the 36 mm rim)
         in_z = (z_min <= br_pos[2] <= z_max)
 
         return bool(in_x and in_y and in_z)

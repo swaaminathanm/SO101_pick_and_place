@@ -29,11 +29,16 @@ if PROJECT_ROOT not in sys.path:
 
 from scripts.training.eval.eval_utils import (
     add_common_eval_args,
+    format_camera_status,
     make_eval_video_path,
     make_run_timestamp,
     resolve_exp_name,
     save_eval_video,
     should_save_video,
+)
+from scripts.training.eval.precision_metrics import (
+    EpisodePrecisionTracker,
+    PrecisionMetricsLogger,
 )
 
 # Parse CLI arguments before SimulationApp initializes
@@ -197,6 +202,8 @@ def main():
         randomize_bin=args.randomize_bin,
         randomize_lighting=args.randomize_lighting,
         randomize_brick_pos=args.randomize_brick_pos,
+        enable_overhead=not args.hide_overhead,
+        enable_wrist=not args.hide_wrist,
         debug_draw=args.debug_draw,
         stratify_brick_pos=False,
         stratify_yaw=False,
@@ -253,6 +260,21 @@ def main():
     controller.initialize()
     controller._PHYSICS_DT = (1.0 / 60.0) * env.decimation
 
+    precision_tracker = EpisodePrecisionTracker(
+        kinematics=controller._cumotion_robot.kinematics,
+        articulation=env.sim_env._articulation,
+    )
+    metrics_logger = PrecisionMetricsLogger(
+        log_dir=args.log_dir,
+        exp_name=exp_name,
+        run_timestamp=run_timestamp,
+        project_root=PROJECT_ROOT,
+        suite="random",
+        mode=mode,
+        hide_overhead=args.hide_overhead,
+        hide_wrist=args.hide_wrist,
+    )
+
     success_count = 0
     all_episodes_mae = []
     all_episodes_ee_err = []
@@ -264,7 +286,9 @@ def main():
     print(f"  Live Agent:          {live_agent.upper()}")
     print(f"  Shadow Agent:        {shadow_agent.upper()}")
     print(f"  Checkpoint:          {checkpoint_path}")
+    print(f"  Cameras:             {format_camera_status(args)}")
     print(f"  Eval Videos:         {args.save_videos} -> {os.path.join(args.video_dir, exp_name, run_timestamp)}")
+    print(f"  Episode CSV:         {metrics_logger.csv_path}")
     print(f"  Total Episodes:      {args.episodes}")
     print(f"  Max Steps/Episode:   {args.max_steps} ({args.max_steps / 30.0:.1f}s)")
     rot_str = " ".join(args.brick_rot) if isinstance(args.brick_rot, list) else str(args.brick_rot)
@@ -283,6 +307,7 @@ def main():
         obs, info = env.reset(options={"episode_id": ep})
         ensembler.reset()
         controller.reset(episode_id=ep)
+        precision_tracker.reset()
 
         print(f"\n>>> Starting Episode {ep}/{args.episodes} [{mode_desc}]...")
 
@@ -319,6 +344,7 @@ def main():
 
             # B. Compute cuMotion Reference Controller Action
             b_pos, b_ori, b_bin, b_bin_ori = env.get_object_poses()
+            precision_tracker.record_step(obs["joint_positions"], b_pos, b_bin, b_bin_ori)
             controller_action = controller.step(b_pos, b_ori, b_bin)
 
             # C. Shadow Divergence & Kinematic Metrics
@@ -360,6 +386,17 @@ def main():
         if not terminated:
             print(f"  >>> Episode {ep} ended without placement (steps: {step}).")
 
+        b_pos_f, _, b_bin_f, b_bin_ori_f = env.get_object_poses()
+        precision_tracker.record_step(obs["joint_positions"], b_pos_f, b_bin_f, b_bin_ori_f)
+        ep_precision = precision_tracker.finalize_episode(
+            final_brick_pos=b_pos_f,
+            final_bin_pos=b_bin_f,
+            final_bin_ori=b_bin_ori_f,
+        )
+        grasp_line, drop_line = EpisodePrecisionTracker.format_console_lines(ep_precision)
+        print(grasp_line)
+        print(drop_line)
+
         if should_save_video(args.save_videos, terminated) and ep_video_overhead:
             vid_path = make_eval_video_path(
                 video_dir=args.video_dir,
@@ -374,8 +411,11 @@ def main():
             )
             save_eval_video(ep_video_overhead, ep_video_wrist, vid_path)
 
+        ep_mean_mae_deg = float("nan")
+        ep_mean_ee_err = float("nan")
         if len(ep_maes) > 0:
             ep_mean_mae = float(np.mean(ep_maes))
+            ep_mean_mae_deg = float(np.degrees(ep_mean_mae))
             all_episodes_mae.append(ep_mean_mae)
             ep_mean_ee_err = float(np.mean(ep_ee_errors_cm))
             all_episodes_ee_err.append(ep_mean_ee_err)
@@ -391,9 +431,18 @@ def main():
                 grasp_str = f" | Steps 50–125: Joint MAE = {grasp_mae:.1f}°, Gripper Error = {grasp_ee:.2f} cm"
 
             print(
-                f"  >>> Episode {ep} Shadow Divergence: Mean Joint MAE = {np.degrees(ep_mean_mae):.2f}° ({ep_mean_mae:.4f} rad) | "
+                f"  >>> Episode {ep} Shadow Divergence: Mean Joint MAE = {ep_mean_mae_deg:.2f}° ({ep_mean_mae:.4f} rad) | "
                 f"Mean EE Error = {ep_mean_ee_err:.2f} cm{grasp_str}"
             )
+
+        metrics_logger.log_episode(
+            episode=ep,
+            is_success=terminated,
+            steps=step,
+            metrics=ep_precision,
+            mean_joint_mae_deg=ep_mean_mae_deg,
+            mean_ee_err_cm=ep_mean_ee_err,
+        )
 
     # Evaluation Summary
     total_episodes = args.episodes
