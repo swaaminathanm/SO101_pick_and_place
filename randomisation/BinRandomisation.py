@@ -17,6 +17,11 @@ from envs.constants import (
     BIN_HALF_LENGTH,
     BIN_HALF_WIDTH,
     BIN_HALF_HEIGHT,
+    ROBOT_SHOULDER_XY,
+)
+from envs.env_utils import (
+    is_point_clear_of_obb,
+    is_point_within_reach,
 )
 
 # Continuous tabletop yaw rotation range around Z-axis (degrees)
@@ -49,6 +54,8 @@ class BinRandomisation:
         stratify: bool = False,
         grid_cells_x: int = 3,
         grid_cells_y: int = 3,
+        max_reach_radius: Optional[float] = None,
+        reach_center_xy: Tuple[float, float] = ROBOT_SHOULDER_XY,
     ):
         self.bin_prim_path = bin_prim_path
         self.rigid_prim = rigid_prim
@@ -71,6 +78,10 @@ class BinRandomisation:
         self.total_cells = self.grid_cells_x * self.grid_cells_y
         self._current_cell_idx = 0
         self.last_cell_idx: Optional[int] = None
+
+        # Optional planar reach radius constraint around robot shoulder
+        self.max_reach_radius = float(max_reach_radius) if max_reach_radius is not None else None
+        self.reach_center_xy = (float(reach_center_xy[0]), float(reach_center_xy[1]))
 
         # Centroid planar bounds match pos bounds directly
         self._center_min = self.pos_min
@@ -124,9 +135,65 @@ class BinRandomisation:
         c_name = col_names[j] if j < len(col_names) else f"Col{j}"
         return f"{r_name}-{c_name} (Cell {idx})"
 
-    def step(self, cell_idx: Optional[int] = None) -> None:
+    def _sample_valid_pose(
+        self,
+        cell_idx: Optional[int] = None,
+        avoid_point: Optional[dict] = None,
+        max_attempts: int = 200,
+    ) -> Tuple[float, float, float, list, Optional[int]]:
         """
-        Samples Bin position in +Y quadrant (uniform or stratified grid cell) and Z tabletop yaw
+        Samples bin planar (X, Y) and yaw (degrees) within configured bounds,
+        enforcing optional reach radius and clearance from a fixed brick point.
+        """
+        if self.randomize_pos and (self.stratify or cell_idx is not None):
+            if cell_idx is None:
+                target_cell = self._current_cell_idx
+                self._current_cell_idx = (self._current_cell_idx + 1) % self.total_cells
+            else:
+                target_cell = int(cell_idx) % self.total_cells
+            cx_min, cx_max, cy_min, cy_max = self.get_cell_bounds(target_cell)
+        elif self.randomize_pos:
+            target_cell = None
+            cx_min, cx_max = float(self.pos_min[0]), float(self.pos_max[0])
+            cy_min, cy_max = float(self.pos_min[1]), float(self.pos_max[1])
+        else:
+            target_cell = None
+            cx_min = cx_max = float((self.pos_min[0] + self.pos_max[0]) / 2.0)
+            cy_min = cy_max = float((self.pos_min[1] + self.pos_max[1]) / 2.0)
+
+        for _ in range(max(1, int(max_attempts))):
+            x = float(np.random.uniform(cx_min, cx_max)) if self.randomize_pos else cx_min
+            y = float(np.random.uniform(cy_min, cy_max)) if self.randomize_pos else cy_min
+            yaw_z = float(np.random.uniform(self.z_rot_range[0], self.z_rot_range[1]))
+            quat_xyzw = R.from_euler("xyz", [0.0, 0.0, yaw_z], degrees=True).as_quat()
+            quat_wxyz = [float(quat_xyzw[3]), float(quat_xyzw[0]), float(quat_xyzw[1]), float(quat_xyzw[2])]
+
+            if not is_point_within_reach((x, y), self.reach_center_xy, self.max_reach_radius):
+                continue
+            if avoid_point is not None and not is_point_clear_of_obb(
+                avoid_point["center_xy"],
+                (x, y),
+                quat_wxyz,
+                self.half_extents[:2],
+                float(avoid_point["pad_radius"]),
+            ):
+                continue
+            return x, y, yaw_z, quat_wxyz, target_cell
+
+        raise RuntimeError(
+            f"[BinRandomisation] Could not sample collision-free reachable bin pose within "
+            f"{max_attempts} attempts (bounds X=[{cx_min:.3f}, {cx_max:.3f}], Y=[{cy_min:.3f}, {cy_max:.3f}], "
+            f"max_reach_radius={self.max_reach_radius}, avoid_point={avoid_point})."
+        )
+
+    def step(
+        self,
+        cell_idx: Optional[int] = None,
+        avoid_point: Optional[dict] = None,
+        max_attempts: int = 200,
+    ) -> None:
+        """
+        Samples Bin position (uniform or stratified grid cell) and Z tabletop yaw
         orientation with math, and synchronizes directly to USD stage, PhysX simulation buffer,
         and cuMotion XformPrim.
         """
@@ -138,36 +205,15 @@ class BinRandomisation:
         if not (bin_prim and bin_prim.IsValid()):
             return
 
-        # 1. Sample planar position (X, Y) within +Y quadrant
-        if self.randomize_pos:
-            if self.stratify or cell_idx is not None:
-                if cell_idx is None:
-                    target_cell = self._current_cell_idx
-                    self._current_cell_idx = (self._current_cell_idx + 1) % self.total_cells
-                else:
-                    target_cell = int(cell_idx) % self.total_cells
-
-                self.last_cell_idx = target_cell
-                cx_min, cx_max, cy_min, cy_max = self.get_cell_bounds(target_cell)
-                x = float(np.random.uniform(cx_min, cx_max))
-                y = float(np.random.uniform(cy_min, cy_max))
-            else:
-                self.last_cell_idx = None
-                x = float(np.random.uniform(self.pos_min[0], self.pos_max[0]))
-                y = float(np.random.uniform(self.pos_min[1], self.pos_max[1]))
-        else:
-            self.last_cell_idx = None
-            x = float((self.pos_min[0] + self.pos_max[0]) / 2.0)
-            y = float((self.pos_min[1] + self.pos_max[1]) / 2.0)
+        # 1. Sample planar position (X, Y) and yaw Z respecting reach & brick clearance
+        x, y, yaw_z, quat_wxyz, self.last_cell_idx = self._sample_valid_pose(
+            cell_idx=cell_idx,
+            avoid_point=avoid_point,
+            max_attempts=max_attempts,
+        )
 
         center_z = float(self.table_z)
         center_pos = np.array([x, y, center_z], dtype=np.float32)
-
-        # 2. Sample tabletop yaw rotation around Z (Roll=0, Pitch=0)
-        yaw_z = float(np.random.uniform(self.z_rot_range[0], self.z_rot_range[1]))
-        rot = R.from_euler("xyz", [0.0, 0.0, yaw_z], degrees=True)
-        quat_xyzw = rot.as_quat()
-        quat_wxyz = [float(quat_xyzw[3]), float(quat_xyzw[0]), float(quat_xyzw[1]), float(quat_xyzw[2])]
 
         self.last_pos = center_pos
         self.last_quat_wxyz = quat_wxyz

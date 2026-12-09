@@ -9,6 +9,13 @@ import sys
 import argparse
 import numpy as np
 
+CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+PROJECT_ROOT = os.path.abspath(os.path.join(CURRENT_DIR, "..", ".."))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from envs.env_utils import add_workspace_args, resolve_workspace_env_kwargs
+
 # Parse CLI arguments before SimulationApp startup
 parser = argparse.ArgumentParser(
     description="Run SO-101 Lego Pick-and-Place simulation with Gymnasium environment"
@@ -53,12 +60,16 @@ parser.add_argument("--preview", dest="save_preview", action="store_true", defau
 parser.add_argument("--no-preview", dest="save_preview", action="store_false", help="Disable saving live camera preview images")
 parser.add_argument("--preview-interval", type=int, default=30, help="Interval in control steps to save preview images (default: 30)")
 parser.add_argument("--seed", type=int, default=None, help="Optional random seed")
+add_workspace_args(parser)
 
 if "-h" in sys.argv or "--help" in sys.argv:
     parser.print_help()
     sys.exit(0)
 
 args, _ = parser.parse_known_args()
+
+if args.full_workspace and (args.target_cells is not None or args.target_bin_cells is not None):
+    parser.error("--full-workspace uses uniform sampling and cannot be combined with --target-cells or --target-bin-cells.")
 
 if args.target_cells:
     total_cells = args.grid_cells_x * args.grid_cells_y
@@ -87,12 +98,6 @@ from isaacsim import SimulationApp
 
 simulation_app = SimulationApp({"headless": args.headless})
 
-# Add project root to sys.path
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.abspath(os.path.join(CURRENT_DIR, "..", ".."))
-if PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, PROJECT_ROOT)
-
 from PIL import Image
 import isaacsim.core.experimental.utils.app as app_utils
 from envs import SO101LegoPickPlaceGymEnv
@@ -113,18 +118,22 @@ def save_preview(image_array: np.ndarray, file_path: str):
 def main():
     has_target_cells = args.target_cells is not None
     effective_randomize_pos = args.randomize_brick_pos or has_target_cells
-    effective_stratify_pos = args.stratify_pos or has_target_cells
+    effective_stratify_pos = (not args.full_workspace) and (args.stratify_pos or has_target_cells)
 
     has_target_bin_cells = args.target_bin_cells is not None
     effective_randomize_bin = args.randomize_bin or has_target_bin_cells
-    effective_stratify_bin_pos = (args.stratify_bin_pos and effective_randomize_bin) or has_target_bin_cells
+    effective_stratify_bin_pos = (not args.full_workspace) and (
+        (args.stratify_bin_pos and effective_randomize_bin) or has_target_bin_cells
+    )
     total_bin_cells = max(1, args.bin_grid_cells_x) * max(1, args.bin_grid_cells_y)
+    workspace_kwargs = resolve_workspace_env_kwargs(args)
 
     print(f"\n[SO-101] Initializing simulation via Gymnasium environment...")
     print(f"  Headless:       {args.headless}")
     print(f"  Cameras:        {not args.no_cameras}")
     print(f"  Decimation:     {args.decimation} (Control Freq: {60 // args.decimation} Hz)")
     print(f"  Max Steps:      {args.max_steps}")
+    print(f"  Full Workspace: {args.full_workspace} (Uniform: {args.full_workspace})")
     print(f"  Randomize:      {args.randomize} (Rot: {args.brick_rot}, Pos: {effective_randomize_pos}, Bin: {effective_randomize_bin}, BinYaw: {args.randomize_bin_yaw}, Light: {args.randomize_lighting}, Color: {args.randomize_color})")
     print(f"  Stratify Pos:   {effective_stratify_pos} (Grid: {args.grid_cells_x}x{args.grid_cells_y} = {args.grid_cells_x * args.grid_cells_y} cells)")
     print(f"  Target Cells:   {args.target_cells if args.target_cells else 'all'}")
@@ -154,6 +163,7 @@ def main():
         bin_grid_cells_x=args.bin_grid_cells_x,
         bin_grid_cells_y=args.bin_grid_cells_y,
         bin_z_rot_range=(0.0, 360.0) if args.randomize_bin_yaw else (0.0, 0.0),
+        **workspace_kwargs,
     )
 
     # 2. Setup Pick and Place Controller
@@ -180,13 +190,15 @@ def main():
 
     preview_dir = os.path.join(PROJECT_ROOT, "camera_previews")
     episode_idx = 0
+    completed_episodes = 0
+    successful_episodes = 0
 
     try:
         while simulation_app.is_running():
-            episode_idx += 1
-            if args.episodes > 0 and episode_idx > args.episodes:
+            if args.episodes > 0 and episode_idx >= args.episodes:
                 print(f"\n[SO-101] Finished requested {args.episodes} episodes. Exiting...")
                 break
+            episode_idx += 1
 
             print(f"\n>>> [SO-101] Starting Episode {episode_idx}...")
             reset_options = {"episode_id": episode_idx}
@@ -240,16 +252,22 @@ def main():
                 arm_home = controller.is_phase_converged(controller.phase.RETRACT_HOME)
 
                 if is_in_bin and arm_home:
-                    print(f"\n>>> [SO-101] Pick & Place task completed successfully (brick inside bin at step {step})! Resetting domain for next episode...\n")
+                    completed_episodes += 1
+                    successful_episodes += 1
+                    print(f"\n>>> [SO-101] Pick & Place task completed successfully (brick inside bin at step {step})! [{successful_episodes}/{completed_episodes}]\n")
                     break
 
                 if truncated or step >= args.max_steps:
-                    print(f"\n>>> [SO-101] Episode {episode_idx} finished without successful placement ({step} steps). Resetting domain for next episode...\n")
+                    completed_episodes += 1
+                    print(f"\n>>> [SO-101] Episode {episode_idx} finished without successful placement ({step} steps). [{successful_episodes}/{completed_episodes}]\n")
                     break
 
     except KeyboardInterrupt:
         print("\n[SO-101] Interrupted by user.")
     finally:
+        if completed_episodes > 0:
+            rate = 100.0 * successful_episodes / completed_episodes
+            print(f"\n[SO-101] Summary: {successful_episodes}/{completed_episodes} episodes succeeded ({rate:.1f}%).")
         env.close()
         simulation_app.close()
 

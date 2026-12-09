@@ -36,6 +36,12 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(CURRENT_DIR))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from envs.env_utils import (
+    add_workspace_args,
+    build_workspace_cli_flags,
+    resolve_workspace_env_kwargs,
+)
+
 # Parse known CLI flags before SimulationApp startup
 parser = argparse.ArgumentParser(description="SO-101 LeRobot Demonstration Dataset Generator")
 parser.add_argument("--headless", action="store_true", default=True, help="Run simulation headlessly")
@@ -93,7 +99,16 @@ parser.add_argument("--randomize-bin-yaw", dest="randomize_bin_yaw", action="sto
 parser.add_argument("--no-randomize-bin-yaw", dest="randomize_bin_yaw", action="store_false",
                     help="Keep fixed bin tabletop yaw rotation (0 deg)")
 parser.add_argument("--debug-draw", action="store_true", default=False, help="Enable viewport debug draw lines (default: False)")
+add_workspace_args(parser)
 args, _ = parser.parse_known_args()
+
+if args.full_workspace and (
+    args.stratify_pos
+    or args.target_cells is not None
+    or args.stratify_bin_pos
+    or args.target_bin_cells is not None
+):
+    parser.error("--full-workspace uses uniform sampling and cannot be combined with position stratification flags.")
 
 if args.target_bin_cells is not None:
     _total_bin_cells = max(1, args.bin_grid_cells_x) * max(1, args.bin_grid_cells_y)
@@ -160,6 +175,7 @@ def _build_worker_flags(parsed_args: argparse.Namespace) -> list[str]:
             flags.extend(["--target-bin-cells", *[str(c) for c in parsed_args.target_bin_cells]])
     if not parsed_args.randomize_bin_yaw:
         flags.append("--no-randomize-bin-yaw")
+    flags.extend(build_workspace_cli_flags(parsed_args))
     return flags
 
 
@@ -384,6 +400,7 @@ def main():
         bin_grid_cells_x=args.bin_grid_cells_x,
         bin_grid_cells_y=args.bin_grid_cells_y,
         bin_z_rot_range=(0.0, 360.0) if args.randomize_bin_yaw else (0.0, 0.0),
+        **resolve_workspace_env_kwargs(args),
     )
 
     # 2. Setup cuMotion Pick-and-Place Expert Controller

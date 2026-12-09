@@ -1,5 +1,6 @@
 import os
 import sys
+import csv
 import json
 import time
 import argparse
@@ -26,6 +27,68 @@ if PROJECT_ROOT not in sys.path:
 
 from models.act import ACTPolicy
 from models.dataset import SO101LeRobotDataset
+
+_LOSS_CSV_FIELDS = (
+    "epoch",
+    "lr",
+    "train_total_loss",
+    "train_l1_loss",
+    "train_kl_loss",
+    "val_total_loss",
+    "val_l1_loss",
+    "val_kl_loss",
+    "best_val_loss",
+    "is_best",
+    "elapsed_sec",
+)
+
+
+def _write_loss_history_csv(history: list[dict], csv_path: str) -> None:
+    """Writes per-epoch training and validation metrics to CSV."""
+    with open(csv_path, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=_LOSS_CSV_FIELDS)
+        writer.writeheader()
+        writer.writerows(history)
+
+
+def _save_loss_plot(history: list[dict], plot_path: str, exp_name: str) -> None:
+    """Renders training vs. validation Total, L1, and KL loss curves to PNG."""
+    if not history:
+        return
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except Exception as exc:
+        print(f"[Warning] Skipping loss plot (matplotlib unavailable): {exc}")
+        return
+
+    epochs = [row["epoch"] for row in history]
+    best_epochs = [row["epoch"] for row in history if row["is_best"]]
+    best_ep = best_epochs[-1] if best_epochs else None
+
+    panels = [
+        ("Total Loss", "train_total_loss", "val_total_loss"),
+        ("L1 Reconstruction Loss", "train_l1_loss", "val_l1_loss"),
+        ("KL Divergence Loss", "train_kl_loss", "val_kl_loss"),
+    ]
+
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.5), dpi=150)
+    for ax, (title, train_key, val_key) in zip(axes, panels):
+        ax.plot(epochs, [row[train_key] for row in history], label="Train", linewidth=1.8)
+        ax.plot(epochs, [row[val_key] for row in history], label="Val", linewidth=1.8)
+        if best_ep is not None:
+            ax.axvline(best_ep, color="green", linestyle="--", alpha=0.6, linewidth=1.2, label=f"Best Val (Ep {best_ep})")
+        ax.set_title(title)
+        ax.set_xlabel("Epoch")
+        ax.set_ylabel("Loss")
+        ax.grid(True, alpha=0.3)
+        ax.legend(fontsize=8)
+
+    fig.suptitle(f"Training & Validation Loss - {exp_name}", fontsize=12)
+    fig.tight_layout(rect=[0, 0, 1, 0.94])
+    fig.savefig(plot_path, dpi=150)
+    plt.close(fig)
 
 
 def parse_args():
@@ -301,9 +364,13 @@ def main():
     # -----------------------------------------------------------------
     best_checkpoint_path = os.path.join(args.output_dir, "best_policy.pt")
     last_checkpoint_path = os.path.join(args.output_dir, "last_policy.pt")
+    loss_history_path = os.path.join(args.output_dir, "loss_history.csv")
+    loss_plot_path = os.path.join(args.output_dir, "loss_curve.png")
+    history = []
 
     for epoch in range(1, args.epochs + 1):
         epoch_start = time.time()
+        epoch_lr = float(optimizer.param_groups[0]["lr"])
 
         # Training Phase
         policy.train()
@@ -366,28 +433,43 @@ def main():
               f"Train Loss: {avg_train_total:.4f} (L1: {avg_train_l1:.4f}, KL: {avg_train_kl:.4f}) | "
               f"Val Loss: {avg_val_total:.4f} (Val L1: {avg_val_l1:.4f})")
 
-        # Always save latest checkpoint as safety safeguard
-        torch.save({
+        is_best = avg_val_total < best_val_loss
+        if is_best:
+            best_val_loss = avg_val_total
+
+        ckpt_payload = {
             "epoch": epoch,
             "model_state_dict": policy.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),
+            "train_loss": avg_train_total,
+            "train_l1": avg_train_l1,
             "val_loss": avg_val_total,
             "val_l1": avg_val_l1,
+            "val_kl": avg_val_kl,
+            "lr": epoch_lr,
             "stats": train_dataset.stats,
-        }, last_checkpoint_path)
+        }
+        torch.save(ckpt_payload, last_checkpoint_path)
 
-        # Save Best Policy based on Validation Loss
-        if avg_val_total < best_val_loss:
-            best_val_loss = avg_val_total
-            torch.save({
-                "epoch": epoch,
-                "model_state_dict": policy.state_dict(),
-                "optimizer_state_dict": optimizer.state_dict(),
-                "val_loss": best_val_loss,
-                "val_l1": avg_val_l1,
-                "stats": train_dataset.stats,
-            }, best_checkpoint_path)
+        if is_best:
+            torch.save(ckpt_payload, best_checkpoint_path)
             print(f"  >>> [*] Best model saved to {best_checkpoint_path} (Val Loss: {best_val_loss:.4f})")
+
+        history.append({
+            "epoch": epoch,
+            "lr": epoch_lr,
+            "train_total_loss": avg_train_total,
+            "train_l1_loss": avg_train_l1,
+            "train_kl_loss": avg_train_kl,
+            "val_total_loss": avg_val_total,
+            "val_l1_loss": avg_val_l1,
+            "val_kl_loss": avg_val_kl,
+            "best_val_loss": best_val_loss,
+            "is_best": int(is_best),
+            "elapsed_sec": round(elapsed, 2),
+        })
+        _write_loss_history_csv(history, loss_history_path)
+        _save_loss_plot(history, loss_plot_path, exp_name)
 
     print("\n========================================================")
     print("                 Training Complete!                     ")
@@ -396,6 +478,8 @@ def main():
     print(f"  Best Model:    {best_checkpoint_path}")
     print(f"  Last Model:    {last_checkpoint_path}")
     print(f"  Saved Stats:   {stats_path}")
+    print(f"  Loss CSV:      {loss_history_path}")
+    print(f"  Loss Plot:     {loss_plot_path}")
     print("========================================================\n")
 
     if "_sim_app" in locals() or "_sim_app" in globals():

@@ -27,6 +27,7 @@ PROJECT_ROOT = p
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from envs.env_utils import add_workspace_args, resolve_workspace_env_kwargs
 from scripts.training.eval.eval_utils import (
     add_common_eval_args,
     format_camera_status,
@@ -155,6 +156,7 @@ parser.add_argument(
 )
 parser.add_argument("--chunk-size", type=int, default=50, help="Future action chunk size (default: 50)")
 parser.add_argument("--action-dim", type=int, default=6, help="Action dimension (default: 6)")
+add_workspace_args(parser)
 add_common_eval_args(parser)
 
 if "-h" in sys.argv or "--help" in sys.argv:
@@ -207,6 +209,7 @@ def main():
         debug_draw=args.debug_draw,
         stratify_brick_pos=False,
         stratify_yaw=False,
+        **resolve_workspace_env_kwargs(args),
     )
 
     # 2. Load Trained ACT Policy Checkpoint

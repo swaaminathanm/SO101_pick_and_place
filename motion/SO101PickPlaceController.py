@@ -48,7 +48,7 @@ class SO101PickPlaceController:
     _CLOSED_POS: float = -0.10
 
     _PRE_GRASP_OFFSET_Z: float = 0.08   # 8 cm above brick
-    _BIN_OFFSET_Z: float = 0.20         # 20 cm vertical offset (+Z) on top of bin center
+    _BIN_OFFSET_Z: float = 0.18         # 18 cm vertical offset (+Z) on top of bin center
     _DESCEND_OFFSET_Z: float = 0.06     # release height above the bin center (after descending)
     # Phase dwells (control steps @ 30 Hz). Moving phases advance on joint
     # convergence; these floors only guarantee a minimum settle time.
@@ -113,6 +113,9 @@ class SO101PickPlaceController:
         self._grasp_q_target: np.ndarray | None = None
         self._current_arm_target: np.ndarray = np.array([0.0, -0.3491, 0.6981, 1.5708, 0.0], dtype=np.float32)
         self._gripper_target: float = self._OPEN_POS
+        self._base_T: np.ndarray = np.eye(4, dtype=np.float64)
+        self._retract_lifted: bool = False
+        self._retract_pan: float = 0.0
 
     @property
     def episode_id(self) -> int:
@@ -173,6 +176,17 @@ class SO101PickPlaceController:
             tool_frame=self._TOOL_FRAME_NAME,
         )
 
+        # Cache robot base-to-world transform for FK convergence checks
+        try:
+            b_pos, b_ori = self._articulation.get_world_poses()
+            bp = b_pos.cpu().numpy() if hasattr(b_pos, "cpu") else (b_pos.numpy() if hasattr(b_pos, "numpy") else np.asarray(b_pos))
+            bo = b_ori.cpu().numpy() if hasattr(b_ori, "cpu") else (b_ori.numpy() if hasattr(b_ori, "numpy") else np.asarray(b_ori))
+            w, x, y, z = np.asarray(bo, dtype=np.float64).flatten()[:4]
+            self._base_T[:3, :3] = R.from_quat([x, y, z, w]).as_matrix()
+            self._base_T[:3, 3] = np.asarray(bp, dtype=np.float64).flatten()[:3]
+        except Exception:
+            self._base_T = np.eye(4, dtype=np.float64)
+
         # Set initial gripper target to open (+100 degrees)
         self._set_gripper(self._OPEN_POS)
 
@@ -205,6 +219,8 @@ class SO101PickPlaceController:
         self._grasp_q_target = None
         self._current_arm_target = np.array([0.0, -0.3491, 0.6981, 1.5708, 0.0], dtype=np.float32)
         self._gripper_target = self._OPEN_POS
+        self._retract_lifted = False
+        self._retract_pan = 0.0
 
     def compute_gripper_pos_ori_for_grasp(
         self,
@@ -314,6 +330,36 @@ class SO101PickPlaceController:
         des_np = np.asarray(desired_arm_positions).flatten()[:5]
         return float(np.max(np.abs(curr_arm - des_np)))
 
+    def get_tool_world_pos(self) -> np.ndarray:
+        """Computes world-frame [x, y, z] position of gripper_frame_link via FK."""
+        curr_arm = self.get_arm_positions().astype(np.float64)
+        tool_base = np.asarray(
+            self._cumotion_robot.kinematics.position(curr_arm, self._TOOL_FRAME_NAME),
+            dtype=np.float64,
+        ).flatten()[:3]
+        return self._base_T[:3, :3] @ tool_base + self._base_T[:3, 3]
+
+    def _is_rmp_phase_converged(
+        self,
+        desired_arm_positions: np.ndarray,
+        target_world_pos: np.ndarray,
+        pos_tol: float = 0.015,
+        max_steps: int = 75,
+    ) -> bool:
+        """
+        Checks both joint velocity settling (joint_err) and end-effector 3D proximity
+        so RMPflow phases do not exit prematurely when accelerating or near obstacles.
+        """
+        if self._step >= max_steps:
+            return True
+        if self._step < self._MOTION_STEPS:
+            return False
+        if self.get_joint_error(desired_arm_positions) >= self._JOINT_CONVERGE_THRESH:
+            return False
+        tool_pos = self.get_tool_world_pos()
+        tgt = np.asarray(target_world_pos, dtype=np.float64).flatten()[:3]
+        return float(np.linalg.norm(tool_pos - tgt)) <= pos_tol
+
     def _step_initial_position(self, brick_pos: np.ndarray, brick_ori: np.ndarray) -> None:
         """
         Phase INITIAL_POSITION (1):
@@ -349,7 +395,7 @@ class SO101PickPlaceController:
         Phase MOVE_ON_TOP_OF_BRICK (2):
         Moves the gripper directly on top of the brick with height, oriented downward.
         """
-        high_z_offset = 0.05 # meters above the brick
+        high_z_offset = 0.09  # meters above the brick (clears bin rim within reachable envelope)
         target_pos = np.array([brick_pos[0], brick_pos[1], brick_pos[2] + high_z_offset], dtype=np.float32)
 
         rot_down = R.from_euler("y", np.pi)  # 180 deg pitch points gripper straight down (-Z)
@@ -369,17 +415,16 @@ class SO101PickPlaceController:
             self._t = 0.0
 
         desired = self._controller.forward(self._estimated_state(), self._current_setpoint, self._t)
-        des_pos = None
+        desired_joint_pos = None
         if desired is not None and desired.joints.positions is not None:
-            des_pos = np.asarray(desired.joints.positions).flatten()[:5]
-            self._current_arm_target = des_pos.astype(np.float32)
+            desired_joint_pos = np.asarray(desired.joints.positions).flatten()[:5]
+            self._current_arm_target = desired_joint_pos.astype(np.float32)
 
         self._t += self._PHYSICS_DT
         self._step += 1
 
-        if des_pos is not None:
-            joint_err = self.get_joint_error(des_pos)
-            if self._step >= self._MOTION_STEPS and joint_err < self._JOINT_CONVERGE_THRESH:
+        if desired_joint_pos is not None:
+            if self._is_rmp_phase_converged(desired_joint_pos, target_pos, pos_tol=0.025, max_steps=60):
                 self._phase_converged[PickPlacePhase.MOVE_ON_TOP_OF_BRICK] = True
                 print(f">>> [Episode {self._episode_id} | {self._phase.name} CONVERGED at Step {self._step}!] Gripper reached top of brick.")
                 print(f"    >>> Transitioning to Phase: {PickPlacePhase.ORIENT_TO_BRICK_POS.name} (Orienting to brick position)...\n")
@@ -410,19 +455,22 @@ class SO101PickPlaceController:
             print(f"========================================================================================\n")
 
         desired = self._controller.forward(self._estimated_state(), self._current_setpoint, self._t)
-        des_pos = None
+        desired_joint_pos = None
         if desired is not None and desired.joints.positions is not None:
-            des_pos = np.asarray(desired.joints.positions).flatten()[:5]
-            self._current_arm_target = des_pos.astype(np.float32)
+            desired_joint_pos = np.asarray(desired.joints.positions).flatten()[:5]
+            self._current_arm_target = desired_joint_pos.astype(np.float32)
 
         self._t += self._PHYSICS_DT
         self._step += 1
 
-        if des_pos is not None:
-            joint_err = self.get_joint_error(des_pos)
+        if desired_joint_pos is not None:
+            joint_err = self.get_joint_error(desired_joint_pos)
             curr_arm = self.get_arm_positions()
 
-            if self._step >= self._MOTION_STEPS and joint_err < self._JOINT_CONVERGE_THRESH and not self.is_phase_converged(PickPlacePhase.ORIENT_TO_BRICK_POS):
+            if (
+                not self.is_phase_converged(PickPlacePhase.ORIENT_TO_BRICK_POS)
+                and self._is_rmp_phase_converged(desired_joint_pos, self._grasp_lift_target, pos_tol=0.015, max_steps=60)
+            ):
                 self._phase_converged[PickPlacePhase.ORIENT_TO_BRICK_POS] = True
                 print(f">>> [Episode {self._episode_id} | {self._phase.name} CONVERGED at Step {self._step}!] Gripper oriented to brick grasp target!")
                 print(f"    Joint positions: {np.round(curr_arm, 3)} (joint error: {joint_err:.4f} rad)")
@@ -455,19 +503,22 @@ class SO101PickPlaceController:
             print(f"========================================================================================\n")
 
         desired = self._controller.forward(self._estimated_state(), self._current_setpoint, self._t)
-        des_pos = None
+        desired_joint_pos = None
         if desired is not None and desired.joints.positions is not None:
-            des_pos = np.asarray(desired.joints.positions).flatten()[:5]
-            self._current_arm_target = des_pos.astype(np.float32)
+            desired_joint_pos = np.asarray(desired.joints.positions).flatten()[:5]
+            self._current_arm_target = desired_joint_pos.astype(np.float32)
 
         self._t += self._PHYSICS_DT
         self._step += 1
 
-        if des_pos is not None:
-            joint_err = self.get_joint_error(des_pos)
+        if desired_joint_pos is not None:
+            joint_err = self.get_joint_error(desired_joint_pos)
             curr_arm = self.get_arm_positions()
 
-            if self._step >= self._MOTION_STEPS and joint_err < self._JOINT_CONVERGE_THRESH and not self.is_phase_converged(PickPlacePhase.LOWER_DOWNWARD_TO_GRASP):
+            if (
+                not self.is_phase_converged(PickPlacePhase.LOWER_DOWNWARD_TO_GRASP)
+                and self._is_rmp_phase_converged(desired_joint_pos, self._grasp_lift_target, pos_tol=0.012, max_steps=60)
+            ):
                 self._phase_converged[PickPlacePhase.LOWER_DOWNWARD_TO_GRASP] = True
                 print(f">>> [Episode {self._episode_id} | {self._phase.name} CONVERGED at Step {self._step}!] Gripper lowered to center position!")
                 print(f"    Joint positions: {np.round(curr_arm, 3)} (joint error: {joint_err:.4f} rad)")
@@ -556,19 +607,22 @@ class SO101PickPlaceController:
         self._set_gripper(self._closed_pos)
 
         desired = self._controller.forward(self._estimated_state(), self._current_setpoint, self._t)
-        des_pos = None
+        desired_joint_pos = None
         if desired is not None and desired.joints.positions is not None:
-            des_pos = np.asarray(desired.joints.positions).flatten()[:5]
-            self._current_arm_target = des_pos.astype(np.float32)
+            desired_joint_pos = np.asarray(desired.joints.positions).flatten()[:5]
+            self._current_arm_target = desired_joint_pos.astype(np.float32)
 
         self._t += self._PHYSICS_DT
         self._step += 1
 
-        if des_pos is not None:
-            joint_err = self.get_joint_error(des_pos)
+        if desired_joint_pos is not None:
+            joint_err = self.get_joint_error(desired_joint_pos)
             curr_arm = self.get_arm_positions()
 
-            if self._step >= self._MOTION_STEPS and joint_err < self._JOINT_CONVERGE_THRESH and not self.is_phase_converged(PickPlacePhase.MOVE_TO_BIN):
+            if (
+                not self.is_phase_converged(PickPlacePhase.MOVE_TO_BIN)
+                and self._is_rmp_phase_converged(desired_joint_pos, target_pos, pos_tol=0.025, max_steps=40)
+            ):
                 self._phase_converged[PickPlacePhase.MOVE_TO_BIN] = True
                 print(f">>> [Episode {self._episode_id} | {self._phase.name} CONVERGED at Step {self._step}!] End-effector moved to bin center successfully!")
                 print(f"    Joint positions: {np.round(curr_arm, 3)} (joint error: {joint_err:.4f} rad)")
@@ -619,19 +673,22 @@ class SO101PickPlaceController:
         self._set_gripper(self._closed_pos)
 
         desired = self._controller.forward(self._estimated_state(), self._current_setpoint, self._t)
-        des_pos = None
+        desired_joint_pos = None
         if desired is not None and desired.joints.positions is not None:
-            des_pos = np.asarray(desired.joints.positions).flatten()[:5]
-            self._current_arm_target = des_pos.astype(np.float32)
+            desired_joint_pos = np.asarray(desired.joints.positions).flatten()[:5]
+            self._current_arm_target = desired_joint_pos.astype(np.float32)
 
         self._t += self._PHYSICS_DT
         self._step += 1
 
-        if des_pos is not None:
-            joint_err = self.get_joint_error(des_pos)
+        if desired_joint_pos is not None:
+            joint_err = self.get_joint_error(desired_joint_pos)
             curr_arm = self.get_arm_positions()
 
-            if self._step >= self._MOTION_STEPS and joint_err < self._JOINT_CONVERGE_THRESH and not self.is_phase_converged(PickPlacePhase.DESCEND):
+            if (
+                not self.is_phase_converged(PickPlacePhase.DESCEND)
+                and self._is_rmp_phase_converged(desired_joint_pos, target_pos, pos_tol=0.015, max_steps=60)
+            ):
                 self._phase_converged[PickPlacePhase.DESCEND] = True
                 print(f">>> [Episode {self._episode_id} | {self._phase.name} CONVERGED at Step {self._step}!] Brick lowered to the bin opening.")
                 print(f"    Joint positions: {np.round(curr_arm, 3)} (joint error: {joint_err:.4f} rad)")
@@ -671,25 +728,43 @@ class SO101PickPlaceController:
     def _step_retract_home(self) -> None:
         """
         Phase RETRACT_HOME (9):
-        Retracts the robot arm back to its default home posture [0, 0, 0, 0, 0] in joint space.
+        Lifts the open gripper clear above the bin rim at the current shoulder pan angle
+        before retracting the robot arm back to its default home posture.
         """
         home_joints = np.array([0.0, -0.3491, 0.6981, 1.5708, 0.0], dtype=np.float32)
 
         if self._step == 0:
+            self._retract_lifted = False
+            self._retract_pan = float(self.get_arm_positions()[0])
             print(f"==================== [Episode {self._episode_id} | Phase: {self._phase.name}] ====================")
             print(f"  Target Posture:    {home_joints.tolist()} (Home Posture)")
             print(f"  Gripper State:     OPEN (+100.0 deg)")
             print(f"========================================================================================\n")
 
-        self._current_arm_target = home_joints
+        curr_arm = self.get_arm_positions()
+        if not self._retract_lifted:
+            if self.get_tool_world_pos()[2] >= 0.17 or self._step >= 12:
+                self._retract_lifted = True
+            else:
+                self._current_arm_target = np.array(
+                    [self._retract_pan, -0.45, 0.25, 1.5708, 0.0],
+                    dtype=np.float32,
+                )
+
+        if self._retract_lifted:
+            self._current_arm_target = home_joints
 
         self._t += self._PHYSICS_DT
         self._step += 1
 
         joint_err = self.get_joint_error(home_joints)
-        curr_arm = self.get_arm_positions()
 
-        if self._step >= self._MOTION_STEPS and joint_err < self._JOINT_CONVERGE_THRESH and not self.is_phase_converged(PickPlacePhase.RETRACT_HOME):
+        if (
+            self._retract_lifted
+            and self._step >= self._MOTION_STEPS
+            and joint_err < self._JOINT_CONVERGE_THRESH
+            and not self.is_phase_converged(PickPlacePhase.RETRACT_HOME)
+        ):
             self._phase_converged[PickPlacePhase.RETRACT_HOME] = True
             print(f">>> [Episode {self._episode_id} | {self._phase.name} CONVERGED at Step {self._step}!] Arm returned to default home posture!")
             print(f"    Joint positions: {np.round(curr_arm, 3)} (joint error: {joint_err:.4f} rad)")

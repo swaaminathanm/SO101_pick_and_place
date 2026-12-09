@@ -61,6 +61,13 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         bin_grid_cells_x: int = 3,
         bin_grid_cells_y: int = 3,
         bin_z_rot_range: Optional[Tuple[float, float]] = None,
+        full_workspace: bool = False,
+        brick_pos_min: Optional[Tuple[float, float, float]] = None,
+        brick_pos_max: Optional[Tuple[float, float, float]] = None,
+        bin_pos_min: Optional[Tuple[float, float, float]] = None,
+        bin_pos_max: Optional[Tuple[float, float, float]] = None,
+        brick_bin_margin: Optional[float] = None,
+        max_reach_radius: Optional[float] = None,
     ):
         super().__init__()
         self.simulation_app = simulation_app
@@ -91,6 +98,13 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         self.bin_grid_cells_x = bin_grid_cells_x
         self.bin_grid_cells_y = bin_grid_cells_y
         self.bin_z_rot_range = bin_z_rot_range
+        self.full_workspace = bool(full_workspace)
+        self.brick_pos_min = brick_pos_min
+        self.brick_pos_max = brick_pos_max
+        self.bin_pos_min = bin_pos_min
+        self.bin_pos_max = bin_pos_max
+        self.brick_bin_margin = brick_bin_margin
+        self.max_reach_radius = max_reach_radius
 
         self._current_step = 0
         self._episode_count = 0
@@ -142,6 +156,10 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             WALL_RIGHT_PRIM_PATH,
             WALL_FRONT_PRIM_PATH,
             WALL_CEILING_PRIM_PATH,
+            FULL_WORKSPACE_POS_MIN,
+            FULL_WORKSPACE_POS_MAX,
+            FULL_WORKSPACE_MAX_RADIUS,
+            DEFAULT_BRICK_BIN_CLEARANCE,
         )
         from motion import SO101WorldInterface
         from randomisation import (
@@ -168,6 +186,25 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             safety_margin=0.01,
         )
 
+        eff_brick_pos_min = self.brick_pos_min if self.brick_pos_min is not None else (
+            FULL_WORKSPACE_POS_MIN if self.full_workspace else None
+        )
+        eff_brick_pos_max = self.brick_pos_max if self.brick_pos_max is not None else (
+            FULL_WORKSPACE_POS_MAX if self.full_workspace else None
+        )
+        eff_bin_pos_min = self.bin_pos_min if self.bin_pos_min is not None else (
+            FULL_WORKSPACE_POS_MIN if self.full_workspace else None
+        )
+        eff_bin_pos_max = self.bin_pos_max if self.bin_pos_max is not None else (
+            FULL_WORKSPACE_POS_MAX if self.full_workspace else None
+        )
+        eff_margin = self.brick_bin_margin if self.brick_bin_margin is not None else (
+            DEFAULT_BRICK_BIN_CLEARANCE if self.full_workspace else None
+        )
+        eff_reach_radius = self.max_reach_radius if self.max_reach_radius is not None else (
+            FULL_WORKSPACE_MAX_RADIUS if self.full_workspace else None
+        )
+
         if self.randomize:
             self.randomizers = []
 
@@ -191,23 +228,28 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
                 y_choices = [0.0, 90.0, 180.0, 270.0] if "yrot" in active_modes else [0.0]
                 z_range = (0.0, 360.0) if "yaw" in active_modes else (0.0, 0.0)
 
-            brick_rand = LegoBrickRandomisation(
-                brick_prim_path=RED_BRICK_PRIM_PATH,
-                x_rot_choices=x_choices,
-                y_rot_choices=y_choices,
-                z_rot_range=z_range,
-                randomize_color=self.randomize_color,
-                randomize_pos=self.randomize_brick_pos,
-                debug_draw=self.debug_draw,
-                stratify=self.stratify_brick_pos,
-                grid_cells_x=self.grid_cells_x,
-                grid_cells_y=self.grid_cells_y,
-                stratify_yaw=self.stratify_yaw,
-                num_yaw_bins=self.num_yaw_bins,
-                stratify_rot=self.stratify_rot,
-                stratify_yrot=self.stratify_yrot,
-            )
-            self.randomizers.append(brick_rand)
+            brick_rand_kwargs = {
+                "brick_prim_path": RED_BRICK_PRIM_PATH,
+                "x_rot_choices": x_choices,
+                "y_rot_choices": y_choices,
+                "z_rot_range": z_range,
+                "randomize_color": self.randomize_color,
+                "randomize_pos": self.randomize_brick_pos,
+                "debug_draw": self.debug_draw,
+                "stratify": self.stratify_brick_pos,
+                "grid_cells_x": self.grid_cells_x,
+                "grid_cells_y": self.grid_cells_y,
+                "stratify_yaw": self.stratify_yaw,
+                "num_yaw_bins": self.num_yaw_bins,
+                "stratify_rot": self.stratify_rot,
+                "stratify_yrot": self.stratify_yrot,
+                "max_reach_radius": eff_reach_radius,
+            }
+            if eff_brick_pos_min is not None:
+                brick_rand_kwargs["pos_min"] = eff_brick_pos_min
+            if eff_brick_pos_max is not None:
+                brick_rand_kwargs["pos_max"] = eff_brick_pos_max
+            self.randomizers.append(LegoBrickRandomisation(**brick_rand_kwargs))
 
             # 2. Bin Randomizer
             if self.randomize_bin or self.stratify_bin_pos:
@@ -217,7 +259,12 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
                     "stratify": self.stratify_bin_pos,
                     "grid_cells_x": self.bin_grid_cells_x,
                     "grid_cells_y": self.bin_grid_cells_y,
+                    "max_reach_radius": eff_reach_radius,
                 }
+                if eff_bin_pos_min is not None:
+                    bin_rand_kwargs["pos_min"] = eff_bin_pos_min
+                if eff_bin_pos_max is not None:
+                    bin_rand_kwargs["pos_max"] = eff_bin_pos_max
                 if self.bin_z_rot_range is not None:
                     bin_rand_kwargs["z_rot_range"] = self.bin_z_rot_range
                 self.randomizers.append(BinRandomisation(**bin_rand_kwargs))
@@ -235,6 +282,7 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             enable_overhead=self.enable_overhead,
             enable_wrist=self.enable_wrist,
             randomizers=self.randomizers,
+            brick_bin_margin=eff_margin,
         )
         self.sim_env.setup_scene()
 

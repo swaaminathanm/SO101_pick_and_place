@@ -49,3 +49,12 @@ BIN_HALF_LENGTH: float = 0.054
 BIN_HALF_WIDTH: float = 0.036
 BIN_HALF_HEIGHT: float = 0.018
 
+# Full Robot-Reachable Shared Workspace Bounds (meters)
+# Robot base is at [0.05, 0.0]; shoulder_pan axis is +0.0388 m along +X.
+ROBOT_SHOULDER_XY: tuple[float, float] = (0.0888, 0.0)
+FULL_WORKSPACE_POS_MIN: tuple[float, float, float] = (0.19, -0.16, WORKSPACE_HEIGHT)
+FULL_WORKSPACE_POS_MAX: tuple[float, float, float] = (0.30, 0.16, WORKSPACE_HEIGHT)
+FULL_WORKSPACE_MAX_RADIUS: float = 0.260
+DEFAULT_BRICK_BIN_CLEARANCE: float = 0.03
+
+

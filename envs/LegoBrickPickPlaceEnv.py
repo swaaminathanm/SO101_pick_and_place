@@ -35,6 +35,7 @@ from envs.constants import (
     WALL_HEIGHT,
     WALL_THICKNESS,
     LEGO_BRICK_HALF_HEIGHT,
+    LEGO_BRICK_HALF_EXTENTS,
     WALL_COLOR,
     BIN_HALF_LENGTH,
     BIN_HALF_WIDTH,
@@ -83,6 +84,7 @@ class LegoBrickPickPlaceEnv:
         camera_resolution: tuple[int, int] = (1280, 720),
         randomizers: list[Any] | None = None,
         show_walls: bool = True,
+        brick_bin_margin: float | None = None,
     ):
         self.simulation_app = simulation_app
         self.world_interface = world_interface
@@ -92,6 +94,9 @@ class LegoBrickPickPlaceEnv:
         self.camera_resolution = camera_resolution
         self.randomizers: list[Any] = list(randomizers) if randomizers is not None else []
         self.show_walls: bool = show_walls
+        self.brick_bin_margin: float | None = (
+            float(brick_bin_margin) if brick_bin_margin is not None else None
+        )
 
         self._camera_rig: SO101CameraRig | None = None
         if self.enable_cameras:
@@ -607,6 +612,52 @@ class LegoBrickPickPlaceEnv:
         """Alias for is_brick_in_bin() to evaluate pick-and-place task success."""
         return self.is_brick_in_bin(brick_idx=brick_idx)
 
+    def _get_bin_avoid_obb(self, bin_rand: BinRandomisation | None) -> dict | None:
+        """Builds the bin's current planar OBB descriptor for collision-free brick sampling."""
+        if self.brick_bin_margin is None:
+            return None
+        if bin_rand is not None and bin_rand.last_pos is not None:
+            return {
+                "center_xy": (float(bin_rand.last_pos[0]), float(bin_rand.last_pos[1])),
+                "quat_wxyz": bin_rand.last_quat_wxyz or [1.0, 0.0, 0.0, 0.0],
+                "half_extents_xy": bin_rand.half_extents[:2],
+                "margin": self.brick_bin_margin,
+            }
+        if self.bin_obj is None:
+            return None
+        b_pos, b_ori = self.bin_obj.get_world_poses()
+        bp = b_pos.numpy()[0] if hasattr(b_pos, "numpy") else np.asarray(b_pos)[0]
+        bo = b_ori.numpy()[0] if hasattr(b_ori, "numpy") else np.asarray(b_ori)[0]
+        return {
+            "center_xy": (float(bp[0]), float(bp[1])),
+            "quat_wxyz": bo[:4],
+            "half_extents_xy": BIN_HALF_EXTENTS[:2],
+            "margin": self.brick_bin_margin,
+        }
+
+    def _get_brick_avoid_point(self, brick_rand: LegoBrickRandomisation | None) -> dict | None:
+        """Builds the brick's planar clearance descriptor for collision-free bin sampling."""
+        if self.brick_bin_margin is None:
+            return None
+        half_extents = (
+            brick_rand.half_extents
+            if brick_rand is not None
+            else LEGO_BRICK_HALF_EXTENTS
+        )
+        brick_radius = float(np.hypot(half_extents[0], half_extents[1]))
+        if brick_rand is not None and brick_rand.last_center_pos is not None:
+            bx, by = float(brick_rand.last_center_pos[0]), float(brick_rand.last_center_pos[1])
+        elif len(self.lego_prims) > 0:
+            pos, _ = self.lego_prims[0].get_world_poses()
+            p = pos.numpy()[0] if hasattr(pos, "numpy") else np.asarray(pos)[0]
+            bx, by = float(p[0]), float(p[1])
+        else:
+            return None
+        return {
+            "center_xy": (bx, by),
+            "pad_radius": brick_radius + self.brick_bin_margin,
+        }
+
     def reset_domain(
         self,
         episode_id: int | None = None,
@@ -676,13 +727,41 @@ class LegoBrickPickPlaceEnv:
                 )
 
         # 2. DOMAIN RANDOMIZATION: Step randomizers to override baseline poses if active
+        brick_rand = next((r for r in self.randomizers if isinstance(r, LegoBrickRandomisation)), None)
+        bin_rand = next((r for r in self.randomizers if isinstance(r, BinRandomisation)), None)
         for r in self.randomizers:
-            if isinstance(r, LegoBrickRandomisation):
-                r.step(cell_idx=cell_idx, yaw_bin=yaw_bin, rot_bin=rot_bin, yrot_bin=yrot_bin)
-            elif isinstance(r, BinRandomisation):
-                r.step(cell_idx=bin_cell_idx)
-            else:
+            if not isinstance(r, (LegoBrickRandomisation, BinRandomisation)):
                 r.step()
+
+        if brick_rand is not None and brick_rand.randomize_pos:
+            # Sample bin first so the brick can check OBB + gripper clearance against the placed bin
+            max_pair_retries = 5 if bin_rand is not None else 1
+            for attempt in range(max_pair_retries):
+                if bin_rand is not None:
+                    bin_rand.step(cell_idx=bin_cell_idx)
+                try:
+                    brick_rand.step(
+                        cell_idx=cell_idx,
+                        yaw_bin=yaw_bin,
+                        rot_bin=rot_bin,
+                        yrot_bin=yrot_bin,
+                        avoid_obb=self._get_bin_avoid_obb(bin_rand),
+                    )
+                    break
+                except RuntimeError:
+                    if attempt == max_pair_retries - 1:
+                        raise
+            # Re-draw bin debug grid after brick_rand cleared the shared debug-draw lines
+            if bin_rand is not None and bin_rand.debug_draw:
+                bin_rand.draw_grid(active_cell_idx=bin_rand.last_cell_idx)
+        else:
+            if brick_rand is not None:
+                brick_rand.step(cell_idx=cell_idx, yaw_bin=yaw_bin, rot_bin=rot_bin, yrot_bin=yrot_bin)
+            if bin_rand is not None:
+                bin_rand.step(
+                    cell_idx=bin_cell_idx,
+                    avoid_point=self._get_brick_avoid_point(brick_rand),
+                )
 
         # Log final Bin position
         if self.bin_obj is not None:

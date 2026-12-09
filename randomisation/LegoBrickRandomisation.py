@@ -15,6 +15,11 @@ from envs.constants import (
     WORKSPACE_HEIGHT,
     LEGO_BRICK_HALF_EXTENTS,
     LEGO_BRICK_HALF_HEIGHT,
+    ROBOT_SHOULDER_XY,
+)
+from envs.env_utils import (
+    is_point_clear_of_obb,
+    is_point_within_reach,
 )
 
 # Discrete pitch (Y) rotation choices corresponding to stable resting faces (degrees):
@@ -70,6 +75,8 @@ class LegoBrickRandomisation:
         num_yaw_bins: int = 8,
         stratify_rot: bool = False,
         stratify_yrot: bool = False,
+        max_reach_radius: Optional[float] = None,
+        reach_center_xy: Tuple[float, float] = ROBOT_SHOULDER_XY,
     ):
         self.brick_prim_path = brick_prim_path
         self.rigid_prim = rigid_prim
@@ -121,6 +128,10 @@ class LegoBrickRandomisation:
         self.stratify_yrot = stratify_yrot
         self._current_yrot_bin = 0
         self.last_yrot_bin: Optional[int] = None
+
+        # Optional planar reach radius constraint around robot shoulder
+        self.max_reach_radius = float(max_reach_radius) if max_reach_radius is not None else None
+        self.reach_center_xy = (float(reach_center_xy[0]), float(reach_center_xy[1]))
 
         # Centroid planar bounds match pos bounds directly:
         self._center_min = self.pos_min
@@ -286,16 +297,76 @@ class LegoBrickRandomisation:
                     return (float(c[0]), float(c[1]), float(c[2]))
         return self.last_color
 
+    def _sample_valid_xy(
+        self,
+        cell_idx: Optional[int] = None,
+        avoid_obb: Optional[dict] = None,
+        max_attempts: int = 200,
+    ) -> Tuple[float, float, Optional[int]]:
+        """
+        Samples planar (X, Y) within configured bounds (or active stratified cell),
+        enforcing optional reach radius and bin-frame OBB clearance.
+        """
+        if not self.randomize_pos:
+            return (
+                float((self.pos_min[0] + self.pos_max[0]) / 2.0),
+                float((self.pos_min[1] + self.pos_max[1]) / 2.0),
+                None,
+            )
+
+        if self.stratify:
+            if cell_idx is None:
+                target_cell = self._current_cell_idx
+                self._current_cell_idx = (self._current_cell_idx + 1) % self.total_cells
+            else:
+                target_cell = int(cell_idx) % self.total_cells
+            cx_min, cx_max, cy_min, cy_max = self.get_cell_bounds(target_cell)
+        else:
+            target_cell = None
+            cx_min, cx_max = float(self.pos_min[0]), float(self.pos_max[0])
+            cy_min, cy_max = float(self.pos_min[1]), float(self.pos_max[1])
+
+        brick_radius = float(np.hypot(self.half_extents[0], self.half_extents[1]))
+        pad_radius = (
+            brick_radius + float(avoid_obb.get("margin", 0.0))
+            if avoid_obb is not None
+            else 0.0
+        )
+
+        for _ in range(max(1, int(max_attempts))):
+            x = float(np.random.uniform(cx_min, cx_max))
+            y = float(np.random.uniform(cy_min, cy_max))
+            if not is_point_within_reach((x, y), self.reach_center_xy, self.max_reach_radius):
+                continue
+            if avoid_obb is not None and not is_point_clear_of_obb(
+                (x, y),
+                avoid_obb["center_xy"],
+                avoid_obb["quat_wxyz"],
+                avoid_obb["half_extents_xy"],
+                pad_radius,
+            ):
+                continue
+            return x, y, target_cell
+
+        raise RuntimeError(
+            f"[LegoBrickRandomisation] Could not sample collision-free reachable brick pose within "
+            f"{max_attempts} attempts (bounds X=[{cx_min:.3f}, {cx_max:.3f}], Y=[{cy_min:.3f}, {cy_max:.3f}], "
+            f"max_reach_radius={self.max_reach_radius}, avoid_obb={avoid_obb})."
+        )
+
     def step(
         self,
         cell_idx: Optional[int] = None,
         yaw_bin: Optional[int] = None,
         rot_bin: Optional[int] = None,
         yrot_bin: Optional[int] = None,
+        avoid_obb: Optional[dict] = None,
+        max_attempts: int = 200,
     ) -> None:
         """
         Performs domain randomization using direct math and prim updates:
-        1. Samples planar position (X, Y) within [pos_min, pos_max] or stratified cell.
+        1. Samples planar position (X, Y) within [pos_min, pos_max] or stratified cell,
+           respecting optional reach radius and bin OBB clearance.
         2. Samples roll X, pitch Y (resting faces: 0, 90, 180, 270 deg) and yaw (0-360 deg or
            stratified octants); roll X and pitch Y can be sampled per discrete rotation bin.
         3. Computes dynamic resting elevation (Z = table_z + half_h) flush on table.
@@ -315,26 +386,11 @@ class LegoBrickRandomisation:
         self._resolve_shader_path()
 
         # 1. Sample planar position (X, Y)
-        if self.randomize_pos:
-            if self.stratify:
-                if cell_idx is None:
-                    target_cell = self._current_cell_idx
-                    self._current_cell_idx = (self._current_cell_idx + 1) % self.total_cells
-                else:
-                    target_cell = int(cell_idx) % self.total_cells
-
-                self.last_cell_idx = target_cell
-                cx_min, cx_max, cy_min, cy_max = self.get_cell_bounds(target_cell)
-                x = float(np.random.uniform(cx_min, cx_max))
-                y = float(np.random.uniform(cy_min, cy_max))
-            else:
-                self.last_cell_idx = None
-                x = float(np.random.uniform(self.pos_min[0], self.pos_max[0]))
-                y = float(np.random.uniform(self.pos_min[1], self.pos_max[1]))
-        else:
-            self.last_cell_idx = None
-            x = float((self.pos_min[0] + self.pos_max[0]) / 2.0)
-            y = float((self.pos_min[1] + self.pos_max[1]) / 2.0)
+        x, y, self.last_cell_idx = self._sample_valid_xy(
+            cell_idx=cell_idx,
+            avoid_obb=avoid_obb,
+            max_attempts=max_attempts,
+        )
 
         # 2. Sample orientation using pitch Y resting faces, roll X, and tabletop yaw Z
         if self.stratify_rot or rot_bin is not None:
