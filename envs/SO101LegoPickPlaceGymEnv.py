@@ -122,7 +122,7 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         img_shape = (
             (self.img_size[0], self.img_size[1], 3)
             if self.img_size is not None
-            else (720, 1280, 3)
+            else (1080, 1920, 3)
         )
 
         self.observation_space = spaces.Dict({
@@ -152,10 +152,7 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             BLUE_BRICK_PRIM_PATH,
             BIN_PRIM_PATH,
             WALLS_PRIM_PATH,
-            WALL_BACK_PRIM_PATH,
             WALL_RIGHT_PRIM_PATH,
-            WALL_FRONT_PRIM_PATH,
-            WALL_CEILING_PRIM_PATH,
             FULL_WORKSPACE_POS_MIN,
             FULL_WORKSPACE_POS_MAX,
             FULL_WORKSPACE_MAX_RADIUS,
@@ -178,8 +175,7 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             robot_prim_path=ROBOT_PRIM_PATH,
             exclude_prim_paths=[
                 ROBOT_PRIM_PATH, RED_BRICK_PRIM_PATH, BLUE_BRICK_PRIM_PATH,
-                WALLS_PRIM_PATH, WALL_BACK_PRIM_PATH, WALL_RIGHT_PRIM_PATH,
-                WALL_FRONT_PRIM_PATH, WALL_CEILING_PRIM_PATH,
+                WALLS_PRIM_PATH, WALL_RIGHT_PRIM_PATH,
             ],
             search_box_min=[-10.0, -10.0, -10.0],
             search_box_max=[10.0, 10.0, 10.0],
@@ -326,7 +322,7 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         default_shape = (
             (self.img_size[0], self.img_size[1], 3)
             if self.img_size is not None
-            else (720, 1280, 3)
+            else (1080, 1920, 3)
         )
 
         # Overhead Camera Image
@@ -384,9 +380,10 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         rot_bin = options.get("rot_bin", None) if options else None
         yrot_bin = options.get("yrot_bin", None) if options else None
         bin_cell_idx = options.get("bin_cell_idx", None) if options else None
+        quadrant = options.get("quadrant", None) if options else None
 
         # Domain randomization (brick position, bin position, light intensity, arm home pose, and
-        # optional stratified brick cell / yaw octant / X-rotation / Y-rotation / bin cell bins)
+        # optional stratified brick cell / yaw octant / X-rotation / Y-rotation / bin cell / quadrant bins)
         self.sim_env.reset_domain(
             episode_id=episode_id,
             cell_idx=cell_idx,
@@ -394,6 +391,7 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             rot_bin=rot_bin,
             yrot_bin=yrot_bin,
             bin_cell_idx=bin_cell_idx,
+            quadrant=quadrant,
         )
 
         # Step physics a few frames to let objects settle on the tabletop
@@ -438,6 +436,8 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             "bin_cell_label": active_bin_cell_label,
             "bin_yaw_deg": active_bin_yaw_deg,
             "bin_pos": active_bin_pos.tolist() if active_bin_pos is not None else None,
+            "quadrant_bin": getattr(self.sim_env, "last_quadrant_bin", None),
+            "quadrant_label": getattr(self.sim_env, "last_quadrant_label", None),
         }
         return obs, info
 

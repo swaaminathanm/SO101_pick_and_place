@@ -10,12 +10,8 @@ ROBOT_PRIM_PATH = "/World/so101"
 ROBOT_ARTICULATION_PATH = "/World/so101/Geometry/base_link"
 WORKSPACE_PRIM_PATH = "/World/Workspace"
 WORKSPACE_BASE_PRIM_PATH = "/World/Workspace/Base"
-WORKSPACE_MAT_PRIM_PATH = "/World/Workspace/Mat"
 WALLS_PRIM_PATH = "/World/Walls"
-WALL_BACK_PRIM_PATH = "/World/Walls/Wall_Back"
-WALL_FRONT_PRIM_PATH = "/World/Walls/Wall_Front"
 WALL_RIGHT_PRIM_PATH = "/World/Walls/Wall_Right"
-WALL_CEILING_PRIM_PATH = "/World/Walls/Wall_Ceiling"
 BIN_PRIM_PATH = "/World/Bin"
 GROUND_PLANE_PRIM_PATH = "/World/GroundPlane"
 DOME_LIGHT_PRIM_PATH = "/World/DomeLight"
@@ -24,19 +20,20 @@ WINDOW_LIGHT_PRIM_PATH = "/World/Lighting/WindowSun"
 RED_BRICK_PRIM_PATH = "/World/Legos/LegoBrick_Red"
 BLUE_BRICK_PRIM_PATH = "/World/Legos/LegoBrick_Blue"
 
-# Workspace & Mat Dimensions (meters)
-# Note: MAT_HEIGHT + WORKSPACE_BASE_HEIGHT == WORKSPACE_HEIGHT
-WORKSPACE_HEIGHT: float = 0.05       # Total working surface elevation (5 cm)
-WORKSPACE_LENGTH: float = 0.42       # Work mat depth along X axis
-WORKSPACE_WIDTH: float = 0.56        # Work mat width along Y axis
+# Workspace Dimensions (meters): top of bottom table only (no mat)
+WORKSPACE_HEIGHT: float = 0.0408     # Bottom table top surface elevation
+WORKSPACE_LENGTH: float = 0.42       # Table footprint depth along X axis
+WORKSPACE_WIDTH: float = 0.56        # Table footprint width along Y axis
 
-MAT_HEIGHT: float = 0.0092           # Thickness of D00620 silicone work mat
-WORKSPACE_BASE_HEIGHT: float = WORKSPACE_HEIGHT - MAT_HEIGHT
+MAT_HEIGHT: float = 0.0
+WORKSPACE_BASE_HEIGHT: float = WORKSPACE_HEIGHT
+BASE_COLOR: str = "#C19A6B"          # Bottom table surface color
 
-# Wall Dimensions & Appearance (Cardboard Box with Front Side Open)
-WALL_HEIGHT: float = 0.55            # Cardboard box height (elevated slightly above arm standing straight up)
-WALL_THICKNESS: float = 0.015        # Realistic cardboard thickness (1.5 cm)
-WALL_COLOR: str = "#C19A6B"          # Classic kraft cardboard box brown
+# Wall Dimensions & Appearance (Wide Opposite Backdrop Wall Only)
+WALL_HEIGHT: float = 0.55
+WALL_THICKNESS: float = 0.015        # Wall thickness (1.5 cm)
+WALL_OPPOSITE_WIDTH: float = 4.0     # Wide white backdrop opposite the robot (4 m along Y)
+WALL_COLOR: str = "#FFFFFF"          # White wall
 
 # Lego Brick Dimensions at scale 0.10: [half_width (X), half_length (Y), half_height (Z)] (meters)
 LEGO_BRICK_HALF_EXTENTS: np.ndarray = np.array([0.00775, 0.01575, 0.005675], dtype=np.float32)

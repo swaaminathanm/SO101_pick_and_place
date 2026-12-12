@@ -11,15 +11,14 @@ from isaacsim.core.utils.viewports import set_camera_view
 from isaacsim.storage.native import get_assets_root_path
 import omni.replicator.core as rep
 from pxr import Usd, UsdPhysics, UsdGeom, Gf
-from cameras import SO101CameraRig
+from cameras import DEFAULT_CAMERA_RESOLUTION, SO101CameraRig
 from randomisation import LegoBrickRandomisation, BinRandomisation
+from envs.env_utils import resolve_quadrant_bounds
 from envs.constants import (
     ROBOT_PRIM_PATH,
     ROBOT_ARTICULATION_PATH,
     WORKSPACE_BASE_PRIM_PATH,
-    WORKSPACE_MAT_PRIM_PATH,
     WALLS_PRIM_PATH,
-    WALL_BACK_PRIM_PATH,
     WALL_RIGHT_PRIM_PATH,
     BIN_PRIM_PATH,
     RED_BRICK_PRIM_PATH,
@@ -28,14 +27,13 @@ from envs.constants import (
     WORKSPACE_HEIGHT,
     WORKSPACE_LENGTH,
     WORKSPACE_WIDTH,
-    MAT_HEIGHT,
     WORKSPACE_BASE_HEIGHT,
-    WALL_FRONT_PRIM_PATH,
-    WALL_CEILING_PRIM_PATH,
     WALL_HEIGHT,
     WALL_THICKNESS,
+    WALL_OPPOSITE_WIDTH,
     LEGO_BRICK_HALF_HEIGHT,
     LEGO_BRICK_HALF_EXTENTS,
+    BASE_COLOR,
     WALL_COLOR,
     BIN_HALF_LENGTH,
     BIN_HALF_WIDTH,
@@ -50,12 +48,9 @@ PROJECT_ROOT = os.path.dirname(CURRENT_DIR)
 # Path to assembled SO-101 USD
 ROBOT_USD_PATH = os.path.join(PROJECT_ROOT, "assets", "so101_new_calib", "so101_new_calib.usda")
 
-# SimReady D00620 black silicone work mat asset
-WORKSPACE_MAT_USD_PATH = os.path.join(PROJECT_ROOT, "assets", "D00620", "simready_usd", "D00620.usd")
-
 # Lego brick assets
 LEGO_RED_USD_PATH = os.path.join(PROJECT_ROOT, "assets", "lego_brick_red.usd")
-LEGO_HALF_HEIGHT: float = LEGO_BRICK_HALF_HEIGHT      # Half-height at scale 0.10 (keeps bottom resting on mat)
+LEGO_HALF_HEIGHT: float = LEGO_BRICK_HALF_HEIGHT      # Half-height at scale 0.10 (keeps bottom resting on table)
 LEGO_RED_INIT_POS = [0.245, -0.065, WORKSPACE_HEIGHT + LEGO_HALF_HEIGHT]
 
 BIN_USD_PATH = os.path.join(PROJECT_ROOT, "assets", "Bin.usd")
@@ -81,7 +76,7 @@ class LegoBrickPickPlaceEnv:
         enable_cameras: bool = True,
         enable_overhead: bool = True,
         enable_wrist: bool = True,
-        camera_resolution: tuple[int, int] = (1280, 720),
+        camera_resolution: tuple[int, int] = DEFAULT_CAMERA_RESOLUTION,
         randomizers: list[Any] | None = None,
         show_walls: bool = True,
         brick_bin_margin: float | None = None,
@@ -110,12 +105,8 @@ class LegoBrickPickPlaceEnv:
         self._ROBOT_PRIM_PATH = ROBOT_PRIM_PATH
         self._ARTICULATION_PATH = ROBOT_ARTICULATION_PATH
         self._WORKSPACE_BASE_PRIM_PATH = WORKSPACE_BASE_PRIM_PATH
-        self._WORKSPACE_MAT_PRIM_PATH = WORKSPACE_MAT_PRIM_PATH
         self._WALLS_PRIM_PATH = WALLS_PRIM_PATH
-        self._WALL_BACK_PRIM_PATH = WALL_BACK_PRIM_PATH
         self._WALL_RIGHT_PRIM_PATH = WALL_RIGHT_PRIM_PATH
-        self._WALL_FRONT_PRIM_PATH = WALL_FRONT_PRIM_PATH
-        self._WALL_CEILING_PRIM_PATH = WALL_CEILING_PRIM_PATH
         self._BIN_PRIM_PATH = BIN_PRIM_PATH
         self._RED_BRICK_PATH = RED_BRICK_PRIM_PATH
 
@@ -124,14 +115,14 @@ class LegoBrickPickPlaceEnv:
         
         self._lego_prims: list[RigidPrim] = []
         self.workspace_base_obj: Cube | None = None
-        self.workspace_mat_obj: XformPrim | None = None
-        self.wall_back_obj: Cube | None = None
         self.wall_right_obj: Cube | None = None
-        self.wall_front_obj: Cube | None = None
-        self.wall_ceiling_obj: Cube | None = None
         self.bin_obj = None
         self.bin_xform: XformPrim | None = None
         self._episode_id: int = 0
+        self.last_quadrant_bin: int | None = None
+        self.last_quadrant_label: str | None = None
+        self._base_brick_bounds: tuple | None = None
+        self._base_bin_bounds: tuple | None = None
 
     def add_randomizer(self, randomizer: Any) -> None:
         """Appends a replicator domain randomizer to the environment's randomizer list."""
@@ -171,9 +162,9 @@ class LegoBrickPickPlaceEnv:
         return self._episode_id
 
     def set_walls_visibility(self, visible: bool) -> None:
-        """Sets the rendering visibility of the workspace cardboard box walls."""
+        """Sets the rendering visibility of the workspace backdrop wall."""
         self.show_walls = visible
-        walls = [self.wall_back_obj, self.wall_right_obj, self.wall_front_obj, self.wall_ceiling_obj]
+        walls = [self.wall_right_obj]
         for wall in walls:
             if wall is not None:
                 wall.set_visibilities([visible])
@@ -276,31 +267,24 @@ class LegoBrickPickPlaceEnv:
     def spawn_workspace(
         self,
         base_prim_path: str = WORKSPACE_BASE_PRIM_PATH,
-        mat_prim_path: str = WORKSPACE_MAT_PRIM_PATH,
-        mat_usd_path: str = WORKSPACE_MAT_USD_PATH,
-        base_color: str = WALL_COLOR,
+        base_color: str = BASE_COLOR,
         wall_color: str = WALL_COLOR,
         wall_height: float = WALL_HEIGHT,
         wall_thickness: float = WALL_THICKNESS,
-    ) -> tuple[Cube, XformPrim, Cube, Cube, Cube, Cube]:
+        wall_width: float = WALL_OPPOSITE_WIDTH,
+    ) -> tuple[Cube, Cube]:
         """
-        Spawns the composite workspace:
-          1. Floor cardboard base cube: Sits directly on the floor from Z=0 to Z=WORKSPACE_BASE_HEIGHT,
-             colored to match the cardboard box walls.
-          2. Black silicone work mat (D00620.usd): Sits on top of the base cube from
-             Z=WORKSPACE_BASE_HEIGHT to Z=WORKSPACE_HEIGHT.
-          3. Cardboard box walls: Enclosing 3 sides (left, right, and back) at a realistic
-             cardboard box depth (~30 cm total, ~25 cm above mat) plus ceiling wall (top cover)
-             with the front side open for the robot arm to reach in.
-        
-        Ensures: MAT_HEIGHT + WORKSPACE_BASE_HEIGHT == WORKSPACE_HEIGHT
+        Spawns the workspace tabletop and wide opposite white backdrop wall:
+          1. Bottom table base cube: Sits from Z=0 to Z=WORKSPACE_HEIGHT (= WORKSPACE_BASE_HEIGHT).
+          2. Opposite backdrop wall (+X far side): Wide white wall across Y (no left/right side walls, no ceiling).
         """
-        # Floor Cardboard Base Cube
+        # Bottom Table Base Cube (top surface at exact WORKSPACE_HEIGHT, matches wall width along Y)
+        wall_half_wid = wall_width / 2.0
         base_pos = [WORKSPACE_LENGTH / 2.0, 0.0, WORKSPACE_BASE_HEIGHT / 2.0]
         base_scale = [
             0.3,
-            0.3,
-            0.02,
+            wall_half_wid,
+            WORKSPACE_BASE_HEIGHT / 2.0,
         ]
 
         workspace_base = Cube(
@@ -311,50 +295,13 @@ class LegoBrickPickPlaceEnv:
         )
         GeomPrim(paths=workspace_base.paths, apply_collision_apis=True)
 
-        # Black Silicone Work Mat (D00620.usd)
-        mat_offset_x = 0.05
-        mat_pos = [WORKSPACE_LENGTH / 2.0 + mat_offset_x, 0.0, WORKSPACE_BASE_HEIGHT]
-        mat_ori = [0.7071068, 0.0, 0.0, 0.7071068]
-
-        mat_scale = [1.2, 0.8, 1.2]
-
-        stage_utils.add_reference_to_stage(
-            usd_path=mat_usd_path,
-            path=mat_prim_path,
-        )
-        self.update()
-
-        # Remove dynamic RigidBodyAPI from child prims so the mat remains static
-        stage = stage_utils.get_current_stage()
-        mat_prim = stage.GetPrimAtPath(mat_prim_path)
-        for child in mat_prim.GetChildren():
-            if child.HasAPI(UsdPhysics.RigidBodyAPI):
-                child.RemoveAPI(UsdPhysics.RigidBodyAPI)
-
-        workspace_mat = XformPrim(mat_prim_path, reset_xform_op_properties=True)
-        workspace_mat.set_world_poses(positions=[mat_pos], orientations=[mat_ori])
-        workspace_mat.set_local_scales(scales=[mat_scale])
-        self.update()
-
-        # Cardboard box walls enclosing 3 sides (left, right, back) with open front
+        # Wide Opposite Wall (+X far side of robot)
         wall_half_h = wall_height / 2.0
         wall_half_thick = wall_thickness / 2.0
         wall_base_half_len = 0.30
-        wall_base_half_wid = 0.30
 
-        # Back Wall (+Y side)
-        back_pos = [WORKSPACE_LENGTH / 2.0, wall_base_half_wid + wall_half_thick, wall_half_h]
-        back_scale = [wall_base_half_len + wall_thickness, wall_half_thick, wall_half_h]
-        wall_back = Cube(
-            paths=WALL_BACK_PRIM_PATH,
-            positions=[back_pos],
-            scales=[back_scale],
-            colors=wall_color,
-        )
-
-        # Right Wall (+X far side)
         right_pos = [WORKSPACE_LENGTH / 2.0 + wall_base_half_len + wall_half_thick, 0.0, wall_half_h]
-        right_scale = [wall_half_thick, wall_base_half_wid + wall_thickness, wall_half_h]
+        right_scale = [wall_half_thick, wall_half_wid, wall_half_h]
         wall_right = Cube(
             paths=WALL_RIGHT_PRIM_PATH,
             positions=[right_pos],
@@ -362,29 +309,9 @@ class LegoBrickPickPlaceEnv:
             colors=wall_color,
         )
 
-        # Front Wall (-Y side)
-        front_pos = [WORKSPACE_LENGTH / 2.0, -(wall_base_half_wid + wall_half_thick), wall_half_h]
-        front_scale = [wall_base_half_len + wall_thickness, wall_half_thick, wall_half_h]
-        wall_front = Cube(
-            paths=WALL_FRONT_PRIM_PATH,
-            positions=[front_pos],
-            scales=[front_scale],
-            colors=wall_color,
-        )
-
-        # Ceiling Wall (Top Cover)
-        ceiling_pos = [WORKSPACE_LENGTH / 2.0 + wall_half_thick, 0.0, wall_height + wall_half_thick]
-        ceiling_scale = [wall_base_half_len + wall_thickness, wall_base_half_wid + wall_thickness, wall_half_thick]
-        wall_ceiling = Cube(
-            paths=WALL_CEILING_PRIM_PATH,
-            positions=[ceiling_pos],
-            scales=[ceiling_scale],
-            colors=wall_color,
-        )
-
         self.update()
 
-        return workspace_base, workspace_mat, wall_back, wall_right, wall_front, wall_ceiling
+        return workspace_base, wall_right
 
     def spawn_bin(
         self,
@@ -456,8 +383,8 @@ class LegoBrickPickPlaceEnv:
         self.light = DomeLight(DOME_LIGHT_PRIM_PATH)
         self.light.set_intensities(1000)
 
-        # Spawn Workspace (Base + Mat), Walls, and Bin using constants
-        self.workspace_base_obj, self.workspace_mat_obj, self.wall_back_obj, self.wall_right_obj, self.wall_front_obj, self.wall_ceiling_obj = self.spawn_workspace()
+        # Spawn Workspace (Bottom Table), Wide Opposite Wall, and Bin using constants
+        self.workspace_base_obj, self.wall_right_obj = self.spawn_workspace()
         if not self.show_walls:
             self.set_walls_visibility(False)
         self.bin_obj = self.spawn_bin(prim_path=self._BIN_PRIM_PATH)
@@ -658,6 +585,48 @@ class LegoBrickPickPlaceEnv:
             "pad_radius": brick_radius + self.brick_bin_margin,
         }
 
+    @staticmethod
+    def _set_randomizer_bounds(randomizer: Any, pos_min: tuple, pos_max: tuple) -> None:
+        randomizer.pos_min = pos_min
+        randomizer.pos_max = pos_max
+        randomizer._center_min = pos_min
+        randomizer._center_max = pos_max
+
+    def _apply_quadrant_bounds(
+        self,
+        brick_rand: LegoBrickRandomisation | None,
+        bin_rand: BinRandomisation | None,
+        quadrant: str | int | None,
+    ) -> None:
+        """Restricts or restores brick & bin sampling bounds for (bin, brick) quadrant stratification."""
+        if brick_rand is not None and self._base_brick_bounds is None:
+            self._base_brick_bounds = (brick_rand.pos_min, brick_rand.pos_max)
+        if bin_rand is not None and self._base_bin_bounds is None:
+            self._base_bin_bounds = (bin_rand.pos_min, bin_rand.pos_max)
+
+        if quadrant is None:
+            self.last_quadrant_bin = None
+            self.last_quadrant_label = None
+            if brick_rand is not None and self._base_brick_bounds is not None:
+                self._set_randomizer_bounds(brick_rand, *self._base_brick_bounds)
+            if bin_rand is not None and self._base_bin_bounds is not None:
+                self._set_randomizer_bounds(bin_rand, *self._base_bin_bounds)
+            return
+
+        resolved = resolve_quadrant_bounds(
+            quadrant,
+            bin_ws_min=self._base_bin_bounds[0] if self._base_bin_bounds else None,
+            bin_ws_max=self._base_bin_bounds[1] if self._base_bin_bounds else None,
+            brick_ws_min=self._base_brick_bounds[0] if self._base_brick_bounds else None,
+            brick_ws_max=self._base_brick_bounds[1] if self._base_brick_bounds else None,
+        )
+        self.last_quadrant_bin = resolved["quadrant_bin"]
+        self.last_quadrant_label = resolved["quadrant_label"]
+        if bin_rand is not None:
+            self._set_randomizer_bounds(bin_rand, resolved["bin_pos_min"], resolved["bin_pos_max"])
+        if brick_rand is not None:
+            self._set_randomizer_bounds(brick_rand, resolved["brick_pos_min"], resolved["brick_pos_max"])
+
     def reset_domain(
         self,
         episode_id: int | None = None,
@@ -666,6 +635,7 @@ class LegoBrickPickPlaceEnv:
         rot_bin: int | None = None,
         yrot_bin: int | None = None,
         bin_cell_idx: int | None = None,
+        quadrant: str | int | None = None,
     ):
         """Domain randomization applied at each episode reset for single red brick."""
         if episode_id is not None:
@@ -729,13 +699,14 @@ class LegoBrickPickPlaceEnv:
         # 2. DOMAIN RANDOMIZATION: Step randomizers to override baseline poses if active
         brick_rand = next((r for r in self.randomizers if isinstance(r, LegoBrickRandomisation)), None)
         bin_rand = next((r for r in self.randomizers if isinstance(r, BinRandomisation)), None)
+        self._apply_quadrant_bounds(brick_rand, bin_rand, quadrant)
         for r in self.randomizers:
             if not isinstance(r, (LegoBrickRandomisation, BinRandomisation)):
                 r.step()
 
         if brick_rand is not None and brick_rand.randomize_pos:
             # Sample bin first so the brick can check OBB + gripper clearance against the placed bin
-            max_pair_retries = 5 if bin_rand is not None else 1
+            max_pair_retries = 25 if bin_rand is not None else 1
             for attempt in range(max_pair_retries):
                 if bin_rand is not None:
                     bin_rand.step(cell_idx=bin_cell_idx)

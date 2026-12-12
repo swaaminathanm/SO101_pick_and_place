@@ -154,6 +154,7 @@ def main():
     yaw_to_episodes = {}
     yrot_to_episodes = {}
     bin_cell_to_episodes = {}
+    quadrant_to_episodes = {}
     unstratified_episodes = []
     seen_episodes = set()
 
@@ -176,6 +177,8 @@ def main():
                                 yrot_to_episodes.setdefault(rec["yrot_bin"], []).append(ep_idx)
                             elif rec.get("bin_cell_idx") is not None:
                                 bin_cell_to_episodes.setdefault(rec["bin_cell_idx"], []).append(ep_idx)
+                            elif rec.get("quadrant_bin") is not None:
+                                quadrant_to_episodes.setdefault(rec["quadrant_bin"], []).append(ep_idx)
                             else:
                                 unstratified_episodes.append(ep_idx)
         except Exception as e:
@@ -191,7 +194,12 @@ def main():
     val_indices = []
 
     has_stratification = bool(
-        rot_to_episodes or cell_to_episodes or yaw_to_episodes or yrot_to_episodes or bin_cell_to_episodes
+        rot_to_episodes
+        or cell_to_episodes
+        or yaw_to_episodes
+        or yrot_to_episodes
+        or bin_cell_to_episodes
+        or quadrant_to_episodes
     )
     if has_stratification:
         print(f"[Stratified Split] Partitioning {total_episodes} episodes across metadata strata (val_ratio={args.val_ratio}):")
@@ -270,7 +278,23 @@ def main():
                 train_indices.extend(bc_train)
                 print(f"    - BinCell {bc:02d}: {len(bc_train)} train, {len(bc_val)} val (Total: {len(eps)})")
 
-        # 5. Handle unstratified episodes if any
+        # 5. Stratify by (bin, brick) quadrant (ll, lr, rl, rr)
+        if quadrant_to_episodes:
+            q_total = sum(len(v) for v in quadrant_to_episodes.values())
+            print(f"  --- Bin-Brick Quadrant Strata ({q_total} eps across {len(quadrant_to_episodes)} quadrants) ---")
+            quad_names = {0: "LL (Bin L, Brick L)", 1: "LR (Bin L, Brick R)", 2: "RL (Bin R, Brick L)", 3: "RR (Bin R, Brick R)"}
+            for q in sorted(quadrant_to_episodes.keys()):
+                eps = list(quadrant_to_episodes[q])
+                rng.shuffle(eps)
+                q_val_count = max(1, int(round(len(eps) * args.val_ratio))) if len(eps) > 3 and args.val_ratio > 0 else 0
+                q_val = eps[:q_val_count]
+                q_train = eps[q_val_count:]
+                val_indices.extend(q_val)
+                train_indices.extend(q_train)
+                q_label = quad_names.get(q, f"Quadrant {q}")
+                print(f"    - Q{q} [{q_label}]: {len(q_train)} train, {len(q_val)} val (Total: {len(eps)})")
+
+        # 6. Handle unstratified episodes if any
         if unstratified_episodes:
             eps = list(unstratified_episodes)
             rng.shuffle(eps)

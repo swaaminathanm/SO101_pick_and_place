@@ -9,9 +9,84 @@ import numpy as np
 from scipy.spatial.transform import Rotation as R
 
 from envs.constants import (
+    FULL_WORKSPACE_POS_MAX,
+    FULL_WORKSPACE_POS_MIN,
     ROBOT_SHOULDER_XY,
     WORKSPACE_HEIGHT,
 )
+
+# (bin_side, brick_side) quadrants where 'l' = +Y (left) and 'r' = -Y (right)
+QUADRANT_ORDER: Tuple[str, ...] = ("ll", "lr", "rl", "rr")
+QUADRANT_LABELS: dict[int, str] = {
+    0: "LL (Bin Left, Brick Left)",
+    1: "LR (Bin Left, Brick Right)",
+    2: "RL (Bin Right, Brick Left)",
+    3: "RR (Bin Right, Brick Right)",
+}
+QUADRANT_NAME_TO_BIN: dict[str, int] = {name: idx for idx, name in enumerate(QUADRANT_ORDER)}
+
+
+def normalize_quadrant_spec(spec: str | int) -> Tuple[int, str]:
+    """Converts a quadrant index (0..3) or name ('ll','lr','rl','rr') into (bin_idx, short_name)."""
+    if isinstance(spec, (int, np.integer)):
+        idx = int(spec)
+        if 0 <= idx < len(QUADRANT_ORDER):
+            return idx, QUADRANT_ORDER[idx]
+        raise ValueError(f"Quadrant index {spec} out of range 0..{len(QUADRANT_ORDER) - 1}.")
+    token = str(spec).strip().lower()
+    if token.isdigit():
+        return normalize_quadrant_spec(int(token))
+    if token in QUADRANT_NAME_TO_BIN:
+        return QUADRANT_NAME_TO_BIN[token], token
+    raise ValueError(f"Invalid quadrant '{spec}'. Expected one of {QUADRANT_ORDER} or 0..3.")
+
+
+def _half_workspace_bounds(
+    side: str,
+    ws_min: Sequence[float],
+    ws_max: Sequence[float],
+) -> Tuple[Tuple[float, float, float], Tuple[float, float, float]]:
+    """Splits a 3D workspace bounding box into its 'l' (+Y) or 'r' (-Y) half."""
+    x_min, y_min, z_min = float(ws_min[0]), float(ws_min[1]), float(ws_min[2])
+    x_max, y_max, z_max = float(ws_max[0]), float(ws_max[1]), float(ws_max[2])
+    if side == "l":
+        hy_min, hy_max = max(0.0, y_min), y_max
+    elif side == "r":
+        hy_min, hy_max = y_min, min(0.0, y_max)
+    else:
+        raise ValueError(f"Invalid side '{side}'; expected 'l' or 'r'.")
+    if hy_min >= hy_max:
+        raise ValueError(f"Workspace Y range [{y_min}, {y_max}] has empty '{side}' half [{hy_min}, {hy_max}].")
+    return (x_min, hy_min, z_min), (x_max, hy_max, z_max)
+
+
+def resolve_quadrant_bounds(
+    quadrant: str | int,
+    bin_ws_min: Optional[Sequence[float]] = None,
+    bin_ws_max: Optional[Sequence[float]] = None,
+    brick_ws_min: Optional[Sequence[float]] = None,
+    brick_ws_max: Optional[Sequence[float]] = None,
+) -> dict:
+    """Computes (bin, brick) pos_min/pos_max bounds for a named or indexed quadrant."""
+    q_bin, q_name = normalize_quadrant_spec(quadrant)
+    bin_side, brick_side = q_name[0], q_name[1]
+
+    b_min = FULL_WORKSPACE_POS_MIN if bin_ws_min is None else bin_ws_min
+    b_max = FULL_WORKSPACE_POS_MAX if bin_ws_max is None else bin_ws_max
+    r_min = FULL_WORKSPACE_POS_MIN if brick_ws_min is None else brick_ws_min
+    r_max = FULL_WORKSPACE_POS_MAX if brick_ws_max is None else brick_ws_max
+
+    bin_min, bin_max = _half_workspace_bounds(bin_side, b_min, b_max)
+    brick_min, brick_max = _half_workspace_bounds(brick_side, r_min, r_max)
+    return {
+        "quadrant_bin": q_bin,
+        "quadrant_name": q_name,
+        "quadrant_label": QUADRANT_LABELS[q_bin],
+        "bin_pos_min": bin_min,
+        "bin_pos_max": bin_max,
+        "brick_pos_min": brick_min,
+        "brick_pos_max": brick_max,
+    }
 
 
 def is_point_within_reach(

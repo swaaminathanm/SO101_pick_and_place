@@ -7,18 +7,41 @@ from typing import Any, Dict, Optional, Tuple
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from envs.constants import WORKSPACE_HEIGHT
+
+# Calibrated Vitade AF overhead webcam (1920x1080 @ 30fps, PnP + OpenCV intrinsics)
+DEFAULT_CAMERA_RESOLUTION: Tuple[int, int] = (1920, 1080)
+DEFAULT_CAMERA_FPS: int = 30
+DEFAULT_FOCAL_LENGTH_MM: float = 3.3093      # Calibrated fx=1225.7 px over 5.184 mm horizontal aperture
+DEFAULT_HORIZONTAL_APERTURE_MM: float = 5.184  # 1920 px * 2.7 um
+DEFAULT_VERTICAL_APERTURE_MM: float = 2.9005   # Calibrated fy=1232.2 px aspect-matched height (mm)
+
+
+def _look_at_usd_pose(
+    cam_pos: np.ndarray,
+    target_pos: np.ndarray,
+    up_hint: Tuple[float, float, float] = (0.0, 0.0, 1.0),
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Computes USD camera [w, x, y, z] quaternion and XYZ Euler angles aiming -Z at target_pos."""
+    fwd = np.asarray(target_pos, dtype=np.float64) - np.asarray(cam_pos, dtype=np.float64)
+    fwd /= np.linalg.norm(fwd)
+    z_cam = -fwd
+    x_cam = np.cross(np.asarray(up_hint, dtype=np.float64), z_cam)
+    x_cam /= np.linalg.norm(x_cam)
+    y_cam = np.cross(z_cam, x_cam)
+    rot = Rotation.from_matrix(np.column_stack([x_cam, y_cam, z_cam]))
+    return rot.as_quat(scalar_first=True).astype(np.float32), rot.as_euler("XYZ", degrees=True).astype(np.float32)
+
 
 def compute_overhead_camera_pose() -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Returns position, quaternion [w, x, y, z], and Euler angles (XYZ degrees)
-    for the overhead camera.
+    for the physical overhead camera calibrated via OpenCV checkerboard + solvePnP.
     """
-    pos = np.array([-0.01, 0.24125, 0.35], dtype=np.float32)
-    euler_deg = np.array([-40, -55, -133], dtype=np.float32)
-
-    rot = Rotation.from_euler("XYZ", euler_deg, degrees=True)
-    quat = rot.as_quat(scalar_first=True).astype(np.float32)
-
+    pos = np.array([0.09, 0.1373, 0.5765], dtype=np.float32)
+    quat = np.array([-0.68738, -0.14382, 0.13237, 0.69950], dtype=np.float64)
+    quat = (quat / np.linalg.norm(quat)).astype(np.float32)
+    euler_deg = Rotation.from_quat(quat, scalar_first=True).as_euler("XYZ", degrees=True).astype(np.float32)
     return pos, quat, euler_deg
 
 def compute_wrist_camera_pose() -> Tuple[np.ndarray, np.ndarray]:
@@ -54,13 +77,13 @@ class SO101CameraRig:
 
     def __init__(
         self,
-        resolution: Tuple[int, int] = (1280, 720),
-        frequency: int = 30,
+        resolution: Tuple[int, int] = DEFAULT_CAMERA_RESOLUTION,
+        frequency: int = DEFAULT_CAMERA_FPS,
         enable_overhead: bool = True,
         enable_wrist: bool = True,
-        overhead_focal_length: float = 1.85,
-        overhead_horizontal_aperture: float = 3.84,
-        overhead_vertical_aperture: float = 2.16,
+        overhead_focal_length: float = DEFAULT_FOCAL_LENGTH_MM,
+        overhead_horizontal_aperture: float = DEFAULT_HORIZONTAL_APERTURE_MM,
+        overhead_vertical_aperture: float = DEFAULT_VERTICAL_APERTURE_MM,
         near_clipping_plane: float = 0.01,
         far_clipping_plane: float = 10000.0,
     ):
@@ -69,7 +92,7 @@ class SO101CameraRig:
         self.enable_overhead = enable_overhead
         self.enable_wrist = enable_wrist
 
-        # Seeed Studio OV9732 (1MP, 100° FOV) physical optical parameters
+        # Pixmoteur PM-U23220-A80 (GC2083, 1080p, 80° DFOV) physical optical parameters
         self.overhead_focal_length = overhead_focal_length
         self.overhead_horizontal_aperture = overhead_horizontal_aperture
         self.overhead_vertical_aperture = overhead_vertical_aperture
@@ -79,16 +102,26 @@ class SO101CameraRig:
         self.overhead_cam: Optional[Any] = None
         self.wrist_cam: Optional[Any] = None
 
+    def _apply_camera_optics(self, cam_prim: Any) -> None:
+        """Applies PM-U23220-A80 sensor aperture, focal length, and clipping plane attributes."""
+        from pxr import Gf
+
+        cam_prim.GetAttribute("horizontalAperture").Set(self.overhead_horizontal_aperture)
+        cam_prim.GetAttribute("verticalAperture").Set(self.overhead_vertical_aperture)
+        cam_prim.GetAttribute("focalLength").Set(self.overhead_focal_length)
+        cam_prim.GetAttribute("clippingRange").Set(
+            Gf.Vec2f(self.near_clipping_plane, self.far_clipping_plane)
+        )
+
     def setup_cameras(
         self,
         robot_prim_path: str = "/World/so101",
         robot_articulation_path: str = "/World/so101/Geometry/base_link",
     ) -> None:
         """Creates the camera prims on the USD stage with fixed poses."""
-        from pxr import Gf
         from isaacsim.sensors.camera import Camera
 
-        # Static Overhead Camera (OV9732 1MP, 100° FOV)
+        # Static Overhead Camera (PM-U23220-A80, 1080p, 80° DFOV)
         if self.enable_overhead:
             self.overhead_cam = Camera(
                 prim_path="/World/Camera_Overhead",
@@ -102,13 +135,7 @@ class SO101CameraRig:
                 orientation=OVERHEAD_CAM_QUAT,
                 camera_axes="usd",
             )
-            overhead_prim = self.overhead_cam.prim
-            overhead_prim.GetAttribute("horizontalAperture").Set(self.overhead_horizontal_aperture)
-            overhead_prim.GetAttribute("verticalAperture").Set(self.overhead_vertical_aperture)
-            overhead_prim.GetAttribute("focalLength").Set(self.overhead_focal_length)
-            overhead_prim.GetAttribute("clippingRange").Set(
-                Gf.Vec2f(self.near_clipping_plane, self.far_clipping_plane)
-            )
+            self._apply_camera_optics(self.overhead_cam.prim)
 
             print(f"Overhead Camera Pose: Position={OVERHEAD_CAM_POS}, Quaternion={OVERHEAD_CAM_QUAT}, Euler={OVERHEAD_CAM_EULER}")
 
@@ -128,13 +155,7 @@ class SO101CameraRig:
                 orientation=WRIST_CAM_QUAT,
                 camera_axes="usd",
             )
-            wrist_prim = self.wrist_cam.prim
-            wrist_prim.GetAttribute("horizontalAperture").Set(self.overhead_horizontal_aperture)
-            wrist_prim.GetAttribute("verticalAperture").Set(self.overhead_vertical_aperture)
-            wrist_prim.GetAttribute("focalLength").Set(self.overhead_focal_length)
-            wrist_prim.GetAttribute("clippingRange").Set(
-                Gf.Vec2f(self.near_clipping_plane, self.far_clipping_plane)
-            )
+            self._apply_camera_optics(self.wrist_cam.prim)
 
     def initialize(self) -> None:
         """Initializes sensors and attaches RGB & Depth annotators."""

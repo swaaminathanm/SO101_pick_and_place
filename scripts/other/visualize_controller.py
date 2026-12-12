@@ -33,10 +33,7 @@ from envs.constants import (
     BLUE_BRICK_PRIM_PATH,
     BIN_PRIM_PATH,
     WALLS_PRIM_PATH,
-    WALL_BACK_PRIM_PATH,
     WALL_RIGHT_PRIM_PATH,
-    WALL_FRONT_PRIM_PATH,
-    WALL_CEILING_PRIM_PATH,
 )
 from motion import SO101WorldInterface, SO101PickPlaceController
 from randomisation import LegoBrickRandomisation
@@ -56,10 +53,7 @@ def main():
             RED_BRICK_PRIM_PATH,
             BLUE_BRICK_PRIM_PATH,
             WALLS_PRIM_PATH,
-            WALL_BACK_PRIM_PATH,
             WALL_RIGHT_PRIM_PATH,
-            WALL_FRONT_PRIM_PATH,
-            WALL_CEILING_PRIM_PATH,
         ],
         search_box_min=[-10.0, -10.0, -10.0],
         search_box_max=[10.0, 10.0, 10.0],

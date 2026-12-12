@@ -22,6 +22,88 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 
+_PRESERVED_META_KEYS = (
+    "cell_idx",
+    "cell_label",
+    "yaw_bin",
+    "yaw_deg",
+    "yaw_label",
+    "rot_bin",
+    "rot_deg",
+    "rot_label",
+    "yrot_bin",
+    "yrot_label",
+    "bin_cell_idx",
+    "bin_cell_label",
+    "bin_yaw_deg",
+    "quadrant_bin",
+    "quadrant_label",
+)
+
+
+def _build_episode_meta(orig_meta: dict, episode_index: int, ep_len: int) -> dict:
+    """Builds a consolidated episodes.jsonl record while preserving stratification metadata."""
+    meta_dict = {
+        "episode_index": episode_index,
+        "tasks": orig_meta.get("tasks", ["Pick up the red Lego brick and place it into the bin."]),
+        "length": ep_len,
+    }
+    for key in _PRESERVED_META_KEYS:
+        if key in orig_meta:
+            meta_dict[key] = orig_meta[key]
+    return meta_dict
+
+
+_DEFAULT_VIDEO_SHAPE = [1080, 1920, 3]
+
+
+def _extract_video_shape(info_dict: dict, fallback: list[int]) -> list[int]:
+    """Reads [H, W, C] video feature shape from an existing LeRobot info.json dict."""
+    shape = info_dict.get("features", {}).get("observation.images.overhead", {}).get("shape")
+    if isinstance(shape, list) and len(shape) == 3:
+        return list(shape)
+    return fallback
+
+
+def _build_lerobot_info(total_episodes: int, total_frames: int, fps: int, img_shape: list[int]) -> dict:
+    """Builds unified LeRobot v2.0 meta/info.json metadata."""
+    return {
+        "codebase_version": "v2.0",
+        "robot_type": "so101",
+        "total_episodes": total_episodes,
+        "total_frames": total_frames,
+        "total_tasks": 1,
+        "fps": fps,
+        "features": {
+            "observation.state": {
+                "dtype": "float32",
+                "shape": [6],
+                "names": ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"],
+            },
+            "observation.velocity": {
+                "dtype": "float32",
+                "shape": [6],
+                "names": ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"],
+            },
+            "action": {
+                "dtype": "float32",
+                "shape": [6],
+                "names": ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"],
+            },
+            "observation.images.overhead": {
+                "dtype": "video",
+                "shape": list(img_shape),
+                "names": ["height", "width", "channels"],
+            },
+            "observation.images.wrist": {
+                "dtype": "video",
+                "shape": list(img_shape),
+                "names": ["height", "width", "channels"],
+            },
+        },
+    }
+
+
 def parse_dataset_spec(spec: str) -> Tuple[str, Optional[int]]:
     """
     Parses 'path/to/dataset:count' into (abs_path, count).
@@ -91,8 +173,10 @@ def select_dataset_episodes(d_dir: str, max_count: Optional[int] = None) -> List
                             cell_idx = rec["yaw_bin"]
                         elif rec.get("yrot_bin") is not None:
                             cell_idx = rec["yrot_bin"]
+                        elif rec.get("bin_cell_idx") is not None:
+                            cell_idx = rec["bin_cell_idx"]
                         else:
-                            cell_idx = rec.get("bin_cell_idx")
+                            cell_idx = rec.get("quadrant_bin")
                         if ep_idx is not None and cell_idx is not None and ep_idx in ep_indices:
                             cell_to_eps.setdefault(cell_idx, []).append(ep_idx)
         except Exception as e:
@@ -180,6 +264,7 @@ def merge_datasets(dataset_specs: List[str], output_dir: str):
     merged_episodes_meta = []
     mix_sources = []
     fps = 30
+    img_shape = list(_DEFAULT_VIDEO_SHAPE)
 
     for spec in dataset_specs:
         d_dir, max_count = parse_dataset_spec(spec)
@@ -194,6 +279,7 @@ def merge_datasets(dataset_specs: List[str], output_dir: str):
                 with open(info_file, "r") as f:
                     d_info = json.load(f)
                     fps = d_info.get("fps", fps)
+                    img_shape = _extract_video_shape(d_info, img_shape)
             except Exception:
                 pass
 
@@ -251,38 +337,7 @@ def merge_datasets(dataset_specs: List[str], output_dir: str):
                 if os.path.exists(src_vid):
                     shutil.copy2(src_vid, dst_vid)
 
-            meta_dict = {
-                "episode_index": global_ep_idx,
-                "tasks": orig_meta.get("tasks", ["Pick up the red Lego brick and place it into the bin."]),
-                "length": ep_len,
-            }
-            if "cell_idx" in orig_meta:
-                meta_dict["cell_idx"] = orig_meta["cell_idx"]
-            if "cell_label" in orig_meta:
-                meta_dict["cell_label"] = orig_meta["cell_label"]
-            if "yaw_bin" in orig_meta:
-                meta_dict["yaw_bin"] = orig_meta["yaw_bin"]
-            if "yaw_deg" in orig_meta:
-                meta_dict["yaw_deg"] = orig_meta["yaw_deg"]
-            if "yaw_label" in orig_meta:
-                meta_dict["yaw_label"] = orig_meta["yaw_label"]
-            if "rot_bin" in orig_meta:
-                meta_dict["rot_bin"] = orig_meta["rot_bin"]
-            if "rot_deg" in orig_meta:
-                meta_dict["rot_deg"] = orig_meta["rot_deg"]
-            if "rot_label" in orig_meta:
-                meta_dict["rot_label"] = orig_meta["rot_label"]
-            if "yrot_bin" in orig_meta:
-                meta_dict["yrot_bin"] = orig_meta["yrot_bin"]
-            if "yrot_label" in orig_meta:
-                meta_dict["yrot_label"] = orig_meta["yrot_label"]
-            if "bin_cell_idx" in orig_meta:
-                meta_dict["bin_cell_idx"] = orig_meta["bin_cell_idx"]
-            if "bin_cell_label" in orig_meta:
-                meta_dict["bin_cell_label"] = orig_meta["bin_cell_label"]
-            if "bin_yaw_deg" in orig_meta:
-                meta_dict["bin_yaw_deg"] = orig_meta["bin_yaw_deg"]
-            merged_episodes_meta.append(meta_dict)
+            merged_episodes_meta.append(_build_episode_meta(orig_meta, global_ep_idx, ep_len))
 
             global_frame_idx += ep_len
             global_ep_idx += 1
@@ -292,41 +347,7 @@ def merge_datasets(dataset_specs: List[str], output_dir: str):
         for meta in merged_episodes_meta:
             f.write(json.dumps(meta) + "\n")
 
-    info = {
-        "codebase_version": "v2.0",
-        "robot_type": "so101",
-        "total_episodes": global_ep_idx,
-        "total_frames": global_frame_idx,
-        "total_tasks": 1,
-        "fps": fps,
-        "features": {
-            "observation.state": {
-                "dtype": "float32",
-                "shape": [6],
-                "names": ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"],
-            },
-            "observation.velocity": {
-                "dtype": "float32",
-                "shape": [6],
-                "names": ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"],
-            },
-            "action": {
-                "dtype": "float32",
-                "shape": [6],
-                "names": ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"],
-            },
-            "observation.images.overhead": {
-                "dtype": "video",
-                "shape": [720, 1280, 3],
-                "names": ["height", "width", "channels"],
-            },
-            "observation.images.wrist": {
-                "dtype": "video",
-                "shape": [720, 1280, 3],
-                "names": ["height", "width", "channels"],
-            },
-        },
-    }
+    info = _build_lerobot_info(global_ep_idx, global_frame_idx, fps, img_shape)
     with open(os.path.join(final_meta_dir, "info.json"), "w") as f:
         json.dump(info, f, indent=2)
 
@@ -374,6 +395,19 @@ def merge_datasets(dataset_specs: List[str], output_dir: str):
             lbl = next((m.get("bin_cell_label", "") for m in merged_episodes_meta if m.get("bin_cell_idx") == bc), "")
             lbl_str = f" ({lbl})" if lbl else ""
             print(f"    - BinCell {bc:02d}{lbl_str}: {bin_strat_counts[bc]} episodes")
+
+    quad_strat_counts = {}
+    for meta in merged_episodes_meta:
+        if "quadrant_bin" in meta:
+            q = meta["quadrant_bin"]
+            quad_strat_counts[q] = quad_strat_counts.get(q, 0) + 1
+
+    if quad_strat_counts:
+        print("\n  Merged Stratified Quadrant Distribution:")
+        for q in sorted(quad_strat_counts.keys()):
+            lbl = next((m.get("quadrant_label", "") for m in merged_episodes_meta if m.get("quadrant_bin") == q), "")
+            lbl_str = f" ({lbl})" if lbl else ""
+            print(f"    - Q{q}{lbl_str}: {quad_strat_counts[q]} episodes")
     print(f"=======================================================\n")
 
 
@@ -406,6 +440,7 @@ def consolidate(output_base: str, keep_worker_dirs: bool = False):
     merged_episodes_meta = []
     mix_sources = []
     fps = 30
+    img_shape = list(_DEFAULT_VIDEO_SHAPE)
 
     for w_dir in worker_dirs:
         w_name = os.path.basename(w_dir)
@@ -432,6 +467,7 @@ def consolidate(output_base: str, keep_worker_dirs: bool = False):
                 with open(w_info_file, "r") as f:
                     w_info = json.load(f)
                     fps = w_info.get("fps", fps)
+                    img_shape = _extract_video_shape(w_info, img_shape)
             except Exception:
                 pass
 
@@ -472,38 +508,7 @@ def consolidate(output_base: str, keep_worker_dirs: bool = False):
                     shutil.move(src_vid, dst_vid)
 
             # Track metadata with preserved stratification properties
-            meta_dict = {
-                "episode_index": global_ep_idx,
-                "tasks": orig_meta.get("tasks", ["Pick up the red Lego brick and place it into the bin."]),
-                "length": ep_len,
-            }
-            if "cell_idx" in orig_meta:
-                meta_dict["cell_idx"] = orig_meta["cell_idx"]
-            if "cell_label" in orig_meta:
-                meta_dict["cell_label"] = orig_meta["cell_label"]
-            if "yaw_bin" in orig_meta:
-                meta_dict["yaw_bin"] = orig_meta["yaw_bin"]
-            if "yaw_deg" in orig_meta:
-                meta_dict["yaw_deg"] = orig_meta["yaw_deg"]
-            if "yaw_label" in orig_meta:
-                meta_dict["yaw_label"] = orig_meta["yaw_label"]
-            if "rot_bin" in orig_meta:
-                meta_dict["rot_bin"] = orig_meta["rot_bin"]
-            if "rot_deg" in orig_meta:
-                meta_dict["rot_deg"] = orig_meta["rot_deg"]
-            if "rot_label" in orig_meta:
-                meta_dict["rot_label"] = orig_meta["rot_label"]
-            if "yrot_bin" in orig_meta:
-                meta_dict["yrot_bin"] = orig_meta["yrot_bin"]
-            if "yrot_label" in orig_meta:
-                meta_dict["yrot_label"] = orig_meta["yrot_label"]
-            if "bin_cell_idx" in orig_meta:
-                meta_dict["bin_cell_idx"] = orig_meta["bin_cell_idx"]
-            if "bin_cell_label" in orig_meta:
-                meta_dict["bin_cell_label"] = orig_meta["bin_cell_label"]
-            if "bin_yaw_deg" in orig_meta:
-                meta_dict["bin_yaw_deg"] = orig_meta["bin_yaw_deg"]
-            merged_episodes_meta.append(meta_dict)
+            merged_episodes_meta.append(_build_episode_meta(orig_meta, global_ep_idx, ep_len))
 
             global_frame_idx += ep_len
             global_ep_idx += 1
@@ -513,41 +518,7 @@ def consolidate(output_base: str, keep_worker_dirs: bool = False):
         for meta in merged_episodes_meta:
             f.write(json.dumps(meta) + "\n")
 
-    info = {
-        "codebase_version": "v2.0",
-        "robot_type": "so101",
-        "total_episodes": global_ep_idx,
-        "total_frames": global_frame_idx,
-        "total_tasks": 1,
-        "fps": fps,
-        "features": {
-            "observation.state": {
-                "dtype": "float32",
-                "shape": [6],
-                "names": ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"],
-            },
-            "observation.velocity": {
-                "dtype": "float32",
-                "shape": [6],
-                "names": ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"],
-            },
-            "action": {
-                "dtype": "float32",
-                "shape": [6],
-                "names": ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"],
-            },
-            "observation.images.overhead": {
-                "dtype": "video",
-                "shape": [720, 1280, 3],
-                "names": ["height", "width", "channels"],
-            },
-            "observation.images.wrist": {
-                "dtype": "video",
-                "shape": [720, 1280, 3],
-                "names": ["height", "width", "channels"],
-            },
-        },
-    }
+    info = _build_lerobot_info(global_ep_idx, global_frame_idx, fps, img_shape)
     with open(os.path.join(final_meta_dir, "info.json"), "w") as f:
         json.dump(info, f, indent=2)
 

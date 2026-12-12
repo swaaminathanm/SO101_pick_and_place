@@ -37,8 +37,11 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from envs.env_utils import (
+    QUADRANT_LABELS,
+    QUADRANT_ORDER,
     add_workspace_args,
     build_workspace_cli_flags,
+    normalize_quadrant_spec,
     resolve_workspace_env_kwargs,
 )
 
@@ -98,17 +101,27 @@ parser.add_argument("--randomize-bin-yaw", dest="randomize_bin_yaw", action="sto
                     help="Randomize bin tabletop yaw rotation 0-360 deg (default: True)")
 parser.add_argument("--no-randomize-bin-yaw", dest="randomize_bin_yaw", action="store_false",
                     help="Keep fixed bin tabletop yaw rotation (0 deg)")
+parser.add_argument("--stratify-quadrants", action="store_true", default=False,
+                    help="Enable balanced 4-quadrant (bin, brick) stratification: ll, lr, rl, rr (default: False)")
+parser.add_argument("--target-quadrants", "--quadrants", dest="target_quadrants", nargs="+", default=None,
+                    help="Specific (bin, brick) quadrants to collect: ll, lr, rl, rr or 0..3")
 parser.add_argument("--debug-draw", action="store_true", default=False, help="Enable viewport debug draw lines (default: False)")
 add_workspace_args(parser)
 args, _ = parser.parse_known_args()
 
-if args.full_workspace and (
+if args.target_quadrants is not None:
+    try:
+        args.target_quadrants = [normalize_quadrant_spec(q)[1] for q in args.target_quadrants]
+    except ValueError as exc:
+        parser.error(str(exc))
+
+if (args.full_workspace or args.stratify_quadrants or args.target_quadrants is not None) and (
     args.stratify_pos
     or args.target_cells is not None
     or args.stratify_bin_pos
     or args.target_bin_cells is not None
 ):
-    parser.error("--full-workspace uses uniform sampling and cannot be combined with position stratification flags.")
+    parser.error("--full-workspace and quadrant stratification cannot be combined with 3x3 cell stratification flags.")
 
 if args.target_bin_cells is not None:
     _total_bin_cells = max(1, args.bin_grid_cells_x) * max(1, args.bin_grid_cells_y)
@@ -175,6 +188,10 @@ def _build_worker_flags(parsed_args: argparse.Namespace) -> list[str]:
             flags.extend(["--target-bin-cells", *[str(c) for c in parsed_args.target_bin_cells]])
     if not parsed_args.randomize_bin_yaw:
         flags.append("--no-randomize-bin-yaw")
+    if parsed_args.stratify_quadrants or parsed_args.target_quadrants is not None:
+        flags.append("--stratify-quadrants")
+        if parsed_args.target_quadrants is not None:
+            flags.extend(["--target-quadrants", *[str(q) for q in parsed_args.target_quadrants]])
     flags.extend(build_workspace_cli_flags(parsed_args))
     return flags
 
@@ -374,18 +391,22 @@ def main():
     # Recording rate: 60Hz physics / record_interval (default 2 -> 30 FPS)
     FPS = int(60 / args.record_interval)
 
+    ws_kwargs = resolve_workspace_env_kwargs(args)
+    if args.stratify_quadrants or args.target_quadrants is not None:
+        ws_kwargs["full_workspace"] = True
+
     # 1. Instantiate Clean Gymnasium Environment with granular randomizations
     env = SO101LegoPickPlaceGymEnv(
         simulation_app=simulation_app,
-        img_size=None,  # Keep native 720p (1280x720) resolution for video encoding
+        img_size=None,  # Keep native 1080p (1920x1080) resolution for video encoding
         decimation=args.record_interval,
         max_episode_steps=args.max_steps,
         randomize=True,
         brick_rot=args.brick_rot,
         randomize_color=args.randomize_color,
-        randomize_bin=args.randomize_bin or args.stratify_bin_pos or (args.target_bin_cells is not None),
+        randomize_bin=args.randomize_bin or args.stratify_bin_pos or (args.target_bin_cells is not None) or args.stratify_quadrants or (args.target_quadrants is not None),
         randomize_lighting=args.randomize_lighting,
-        randomize_brick_pos=args.randomize_brick_pos or (args.target_cells is not None),
+        randomize_brick_pos=args.randomize_brick_pos or (args.target_cells is not None) or args.stratify_quadrants or (args.target_quadrants is not None),
         debug_draw=args.debug_draw,
         stratify_brick_pos=args.stratify_pos or (args.target_cells is not None),
         grid_cells_x=args.grid_cells_x,
@@ -400,7 +421,7 @@ def main():
         bin_grid_cells_x=args.bin_grid_cells_x,
         bin_grid_cells_y=args.bin_grid_cells_y,
         bin_z_rot_range=(0.0, 360.0) if args.randomize_bin_yaw else (0.0, 0.0),
-        **resolve_workspace_env_kwargs(args),
+        **ws_kwargs,
     )
 
     # 2. Setup cuMotion Pick-and-Place Expert Controller
@@ -512,6 +533,19 @@ def main():
         bin_cell_schedule = None
         bin_cell_success_counts = None
 
+    if args.stratify_quadrants or args.target_quadrants is not None:
+        if args.target_quadrants:
+            target_quad_list = [normalize_quadrant_spec(q)[0] for q in args.target_quadrants]
+            quadrant_schedule, quadrant_success_counts = _build_stratified_schedule(target_quad_list)
+            q_names = [QUADRANT_ORDER[q] for q in target_quad_list]
+            print(f"  [Worker {args.worker_id}] Targeted Quadrant Collection: Enabled for {q_names}")
+        else:
+            quadrant_schedule, quadrant_success_counts = _build_stratified_schedule(list(range(len(QUADRANT_ORDER))))
+            print(f"  [Worker {args.worker_id}] Quadrant Stratification: Enabled {list(QUADRANT_ORDER)}")
+    else:
+        quadrant_schedule = None
+        quadrant_success_counts = None
+
     try:
         while successful_episodes < args.num_episodes and simulation_app.is_running():
             ep_idx = successful_episodes
@@ -529,6 +563,8 @@ def main():
                 reset_options["yrot_bin"] = yrot_schedule[successful_episodes]
             if bin_cell_schedule is not None:
                 reset_options["bin_cell_idx"] = bin_cell_schedule[successful_episodes]
+            if quadrant_schedule is not None:
+                reset_options["quadrant"] = quadrant_schedule[successful_episodes]
 
             obs, info = env.reset(seed=current_seed, options=reset_options)
             controller.reset(episode_id=ep_idx)
@@ -545,6 +581,8 @@ def main():
             active_bin_cell = info.get("bin_cell_idx")
             active_bin_cell_label = info.get("bin_cell_label")
             active_bin_yaw_deg = info.get("bin_yaw_deg")
+            active_quadrant_bin = info.get("quadrant_bin")
+            active_quadrant_label = info.get("quadrant_label")
 
             cell_str = f" [Cell {active_cell}]" if active_cell is not None else ""
             yaw_str = f" [{active_yaw_label}]" if active_yaw_label is not None else (
@@ -559,7 +597,10 @@ def main():
             bin_cell_str = f" [Bin {active_bin_cell_label}]" if active_bin_cell_label is not None else (
                 f" [BinCell {active_bin_cell}]" if active_bin_cell is not None else ""
             )
-            print(f"\n[Worker {args.worker_id}] >>> Starting Episode {ep_idx + 1}/{args.num_episodes}{cell_str}{yaw_str}{rot_str}{yrot_str}{bin_cell_str} (Attempt {attempt_idx})...")
+            quadrant_str = f" [{active_quadrant_label}]" if active_quadrant_label is not None else (
+                f" [Quadrant {active_quadrant_bin}]" if active_quadrant_bin is not None else ""
+            )
+            print(f"\n[Worker {args.worker_id}] >>> Starting Episode {ep_idx + 1}/{args.num_episodes}{quadrant_str}{cell_str}{yaw_str}{rot_str}{yrot_str}{bin_cell_str} (Attempt {attempt_idx})...")
 
             ep_overhead_frames = []
             ep_wrist_frames = []
@@ -684,6 +725,9 @@ def main():
                         meta_record["bin_cell_label"] = bin_rand.get_cell_label(active_bin_cell)
                 if active_bin_yaw_deg is not None:
                     meta_record["bin_yaw_deg"] = float(active_bin_yaw_deg)
+                if active_quadrant_bin is not None:
+                    meta_record["quadrant_bin"] = int(active_quadrant_bin)
+                    meta_record["quadrant_label"] = active_quadrant_label or QUADRANT_LABELS.get(int(active_quadrant_bin), f"Quadrant {active_quadrant_bin}")
 
                 episodes_meta.append(meta_record)
 
@@ -706,6 +750,9 @@ def main():
                 if bin_cell_schedule is not None and active_bin_cell is not None:
                     bin_cell_success_counts[active_bin_cell] = bin_cell_success_counts.get(active_bin_cell, 0) + 1
                     log_details.append(f"BinCell {active_bin_cell}: {bin_cell_success_counts[active_bin_cell]} eps")
+                if quadrant_schedule is not None and active_quadrant_bin is not None:
+                    quadrant_success_counts[active_quadrant_bin] = quadrant_success_counts.get(active_quadrant_bin, 0) + 1
+                    log_details.append(f"{QUADRANT_ORDER[active_quadrant_bin].upper()}: {quadrant_success_counts[active_quadrant_bin]} eps")
 
                 details_str = f" | {', '.join(log_details)}" if log_details else ""
                 print(f"  [Worker {args.worker_id}] [SUCCESS] Episode {ep_idx:06d} saved ({ep_length} frames){details_str} -> {parquet_path}")
@@ -807,6 +854,14 @@ def main():
                 for c in sorted(bin_cell_success_counts.keys()):
                     label = bin_rand.get_cell_label(c) if bin_rand else f"BinCell {c:02d}"
                     print(f"    - {label}: {bin_cell_success_counts.get(c, 0)} episodes")
+                print(f"=======================================================\n")
+
+            if (args.stratify_quadrants or args.target_quadrants is not None) and quadrant_success_counts:
+                print(f"=======================================================")
+                print(f"  [Worker {args.worker_id}] Stratified Quadrant Summary:")
+                for q in sorted(quadrant_success_counts.keys()):
+                    label = QUADRANT_LABELS.get(q, f"Quadrant {q}")
+                    print(f"    - {label}: {quadrant_success_counts.get(q, 0)} episodes")
                 print(f"=======================================================\n")
 
         env.close()
