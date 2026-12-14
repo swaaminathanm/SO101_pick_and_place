@@ -16,6 +16,8 @@ PROJECT_ROOT = os.path.dirname(CURRENT_DIR)
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from cameras import OVERHEAD_CROPPED_SHAPE
+
 
 class SO101LegoPickPlaceGymEnv(gym.Env):
     """
@@ -43,6 +45,10 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         randomize_color: bool = True,
         randomize_bin: bool = True,
         randomize_lighting: bool = True,
+        lighting_state: Optional[str] = None,
+        randomize_table: bool = True,
+        randomize_walls: bool = True,
+        randomize_wires: bool = True,
         randomize_brick_pos: bool = True,
         enable_cameras: bool = True,
         enable_overhead: bool = True,
@@ -80,6 +86,10 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         self.randomize_color = randomize_color
         self.randomize_bin = randomize_bin
         self.randomize_lighting = randomize_lighting
+        self.lighting_state = lighting_state
+        self.randomize_table = randomize_table
+        self.randomize_walls = randomize_walls
+        self.randomize_wires = randomize_wires
         self.randomize_brick_pos = randomize_brick_pos
         self.enable_cameras = enable_cameras
         self.enable_overhead = enable_overhead
@@ -119,7 +129,12 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             dtype=np.float32,
         )
 
-        img_shape = (
+        ov_img_shape = (
+            (self.img_size[0], self.img_size[1], 3)
+            if self.img_size is not None
+            else (*OVERHEAD_CROPPED_SHAPE, 3)
+        )
+        wr_img_shape = (
             (self.img_size[0], self.img_size[1], 3)
             if self.img_size is not None
             else (1080, 1920, 3)
@@ -127,10 +142,10 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
 
         self.observation_space = spaces.Dict({
             "overhead_rgb": spaces.Box(
-                low=0, high=255, shape=img_shape, dtype=np.uint8
+                low=0, high=255, shape=ov_img_shape, dtype=np.uint8
             ),
             "wrist_rgb": spaces.Box(
-                low=0, high=255, shape=img_shape, dtype=np.uint8
+                low=0, high=255, shape=wr_img_shape, dtype=np.uint8
             ),
             "joint_positions": spaces.Box(
                 low=-np.pi, high=np.pi, shape=(6,), dtype=np.float32
@@ -163,6 +178,9 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             LegoBrickRandomisation,
             BinRandomisation,
             TabletopLightingRandomisation,
+            TabletopTextureRandomisation,
+            WallTextureRandomisation,
+            RobotWireRandomisation,
         )
 
         self._app_utils = app_utils
@@ -267,7 +285,19 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
 
             # 3. Tabletop Lighting Randomizer
             if self.randomize_lighting:
-                self.randomizers.append(TabletopLightingRandomisation())
+                self.randomizers.append(TabletopLightingRandomisation(default_state=self.lighting_state))
+
+            # 4. Tabletop Texture Randomizer
+            if self.randomize_table:
+                self.randomizers.append(TabletopTextureRandomisation())
+
+            # 5. Wall Texture Randomizer
+            if self.randomize_walls:
+                self.randomizers.append(WallTextureRandomisation())
+
+            # 6. Robot Wire / Cable Randomizer
+            if self.randomize_wires:
+                self.randomizers.append(RobotWireRandomisation())
         else:
             self.randomizers = []
 
@@ -319,7 +349,12 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         q_vel = raw_obs.get("joint_velocities", np.zeros(6, dtype=np.float32))
         q_vel = np.asarray(q_vel, dtype=np.float32).flatten()[:6]
 
-        default_shape = (
+        ov_default_shape = (
+            (self.img_size[0], self.img_size[1], 3)
+            if self.img_size is not None
+            else (*OVERHEAD_CROPPED_SHAPE, 3)
+        )
+        wr_default_shape = (
             (self.img_size[0], self.img_size[1], 3)
             if self.img_size is not None
             else (1080, 1920, 3)
@@ -335,7 +370,7 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             else:
                 ov_img = ov_raw
         else:
-            ov_img = np.zeros(default_shape, dtype=np.uint8)
+            ov_img = np.zeros(ov_default_shape, dtype=np.uint8)
 
         # Wrist Camera Image
         wr_raw = raw_obs.get("wrist_rgb")
@@ -347,7 +382,7 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             else:
                 wr_img = wr_raw
         else:
-            wr_img = np.zeros(default_shape, dtype=np.uint8)
+            wr_img = np.zeros(wr_default_shape, dtype=np.uint8)
 
         return {
             "overhead_rgb": ov_img.astype(np.uint8),

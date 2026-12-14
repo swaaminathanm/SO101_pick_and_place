@@ -76,18 +76,17 @@ def main():
     env.initialize_after_play()
 
     # Sequence of states to demonstrate
-    demo_states = ["night", "overcast", "sunny"]
+    demo_states = ["night", "sunny"]
     step_count = 0
     steps_per_state = 5 if NUM_FRAMES is not None else 120  # Fast cycle for test mode
     state_idx = 0
 
     print("\n" + "=" * 80)
     print(">>> Tabletop Lighting Visualizer Running")
-    print(">>> Cycling through States [NIGHT -> OVERCAST -> SUNNY] every 2.0s.")
+    print(">>> Cycling through States [NIGHT -> SUNNY] every 2.0s.")
     print(">>> Notice:")
-    print("      • NIGHT:    Pure white ceiling light, downward shadows, no sun.")
-    print("      • OVERCAST: Soft diffuse window daylight + ceiling light.")
-    print("      • SUNNY:    Ceiling light OFF, dramatic angled sunbeam & sharp shadows.")
+    print("      • NIGHT: White ceiling light + ambient bounce, no window sun.")
+    print("      • SUNNY: Ceiling light + morning window light from behind (-X -> +X).")
     print(">>> Close the viewport window to exit.")
     print("=" * 80 + "\n")
 

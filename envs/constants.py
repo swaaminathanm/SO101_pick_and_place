@@ -32,12 +32,12 @@ BASE_COLOR: str = "#C19A6B"          # Bottom table surface color
 # Wall Dimensions & Appearance (Wide Opposite Backdrop Wall Only)
 WALL_HEIGHT: float = 0.55
 WALL_THICKNESS: float = 0.015        # Wall thickness (1.5 cm)
-WALL_OPPOSITE_WIDTH: float = 4.0     # Wide white backdrop opposite the robot (4 m along Y)
+WALL_OPPOSITE_WIDTH: float = 1.2     # Backdrop & table width along Y (1.2 m)
 WALL_COLOR: str = "#FFFFFF"          # White wall
 
-# Lego Brick Dimensions at scale 0.10: [half_width (X), half_length (Y), half_height (Z)] (meters)
-LEGO_BRICK_HALF_EXTENTS: np.ndarray = np.array([0.00775, 0.01575, 0.005675], dtype=np.float32)
-LEGO_BRICK_HALF_HEIGHT: float = 0.0057
+# Lego Brick Dimensions at scale 0.101 (~15.7 x 31.8 x 11.5 mm): [half_width (X), half_length (Y), half_height (Z)] (meters)
+LEGO_BRICK_HALF_EXTENTS: np.ndarray = np.array([0.0078275, 0.0159075, 0.00573175], dtype=np.float32)
+LEGO_BRICK_HALF_HEIGHT: float = 0.00573175
 
 # Bin half-dimensions at scale 2/3: [half_length (X), half_width (Y), half_height (Z)] (meters)
 # Mesh base size (assets/Bin.usd): [0.162, 0.108, 0.054] -> scaled at 2/3: [0.108, 0.072, 0.036]

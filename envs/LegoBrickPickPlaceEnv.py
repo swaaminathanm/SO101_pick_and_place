@@ -10,9 +10,9 @@ from isaacsim.core.experimental.prims import Articulation, RigidPrim, XformPrim,
 from isaacsim.core.utils.viewports import set_camera_view
 from isaacsim.storage.native import get_assets_root_path
 import omni.replicator.core as rep
-from pxr import Usd, UsdPhysics, UsdGeom, Gf
+from pxr import Usd, UsdPhysics, UsdGeom, UsdShade, Sdf, Gf
 from cameras import DEFAULT_CAMERA_RESOLUTION, SO101CameraRig
-from randomisation import LegoBrickRandomisation, BinRandomisation
+from randomisation import LegoBrickRandomisation, BinRandomisation, TabletopLightingRandomisation
 from envs.env_utils import resolve_quadrant_bounds
 from envs.constants import (
     ROBOT_PRIM_PATH,
@@ -50,13 +50,13 @@ ROBOT_USD_PATH = os.path.join(PROJECT_ROOT, "assets", "so101_new_calib", "so101_
 
 # Lego brick assets
 LEGO_RED_USD_PATH = os.path.join(PROJECT_ROOT, "assets", "lego_brick_red.usd")
-LEGO_HALF_HEIGHT: float = LEGO_BRICK_HALF_HEIGHT      # Half-height at scale 0.10 (keeps bottom resting on table)
+LEGO_HALF_HEIGHT: float = LEGO_BRICK_HALF_HEIGHT      # Half-height (keeps bottom resting on table)
 LEGO_RED_INIT_POS = [0.245, -0.065, WORKSPACE_HEIGHT + LEGO_HALF_HEIGHT]
 
 BIN_USD_PATH = os.path.join(PROJECT_ROOT, "assets", "Bin.usd")
 BIN_SCALE = 1.0  # Bin.usd is baked to 108x72x36 mm in meters
 
-LEGO_SCALE = [0.10, 0.10, 0.10]
+LEGO_SCALE = [0.101, 0.101, 0.101]
 # =========================================================================
 
 
@@ -374,6 +374,122 @@ class LegoBrickPickPlaceEnv:
         self.update()
         return bin_rigid
 
+    @staticmethod
+    def _bind_preview_material(
+        stage: Usd.Stage,
+        prim: Usd.Prim,
+        color: tuple[float, float, float],
+        roughness: float = 0.45,
+    ) -> None:
+        """Creates and binds a visual UsdPreviewSurface material on `prim`."""
+        mat_path = f"{prim.GetPath().pathString}/Material"
+        shader_path = f"{mat_path}/PreviewSurface"
+        material = UsdShade.Material.Define(stage, Sdf.Path(mat_path))
+        shader = UsdShade.Shader.Define(stage, Sdf.Path(shader_path))
+        shader.CreateIdAttr("UsdPreviewSurface")
+        shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*color))
+        shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(float(roughness))
+        material.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
+        UsdShade.MaterialBindingAPI(prim).Bind(material)
+
+    @classmethod
+    def _create_visual_box(
+        cls,
+        stage: Usd.Stage,
+        prim_path: str,
+        size_xyz: tuple[float, float, float],
+        pos_local: tuple[float, float, float],
+        rot_deg: tuple[float, float, float],
+        color: tuple[float, float, float],
+        roughness: float = 0.45,
+    ) -> None:
+        """Creates a collision-free visual-only UsdGeom.Cube scaled to `size_xyz`."""
+        cube = UsdGeom.Cube.Define(stage, Sdf.Path(prim_path))
+        cube.CreateSizeAttr().Set(1.0)
+        xform = UsdGeom.Xformable(cube.GetPrim())
+        xform.ClearXformOpOrder()
+        xform.AddTranslateOp().Set(Gf.Vec3d(*pos_local))
+        xform.AddRotateXYZOp().Set(Gf.Vec3f(*rot_deg))
+        xform.AddScaleOp().Set(Gf.Vec3f(*size_xyz))
+        cls._bind_preview_material(stage, cube.GetPrim(), color, roughness=roughness)
+
+    def attach_wrist_camera_module(self) -> bool:
+        """
+        Attaches a visual-only wrist camera module (yellow 3D-printed bracket, black PCB
+        base, white JST connector, and black camera cable) under `gripper_link`.
+
+        Positioned in `gripper_link` local frame to match `WRIST_CAM_POS` / `WRIST_CAM_QUAT`
+        ([0.0, +0.07, +0.01], rot_x = -21 deg) while staying behind the camera's -Z view ray.
+        """
+        stage = stage_utils.get_current_stage()
+        if stage is None:
+            return False
+
+        robot_prim = stage.GetPrimAtPath(self._ROBOT_PRIM_PATH)
+        if not robot_prim.IsValid():
+            return False
+
+        gripper_path: Optional[str] = None
+        for prim in Usd.PrimRange(robot_prim):
+            if prim.GetName() == "gripper_link":
+                gripper_path = prim.GetPath().pathString
+                break
+
+        if gripper_path is None:
+            return False
+
+        module_root = f"{gripper_path}/wrist_camera_module"
+        if stage.GetPrimAtPath(module_root).IsValid():
+            return True
+
+        UsdGeom.Xform.Define(stage, Sdf.Path(module_root))
+
+        # 1. Yellow 3D-printed mounting bracket extending from the side of gripper_link
+        self._create_visual_box(
+            stage,
+            f"{module_root}/bracket_arm",
+            size_xyz=(0.022, 0.054, 0.005),
+            pos_local=(0.0, 0.043, 0.010),
+            rot_deg=(11.0, 0.0, 0.0),
+            color=(1.0, 0.638, 0.013),
+            roughness=0.5,
+        )
+
+        # 2. Black camera PCB base (offset +6 mm along camera +Z so it never occludes wrist_rgb)
+        self._create_visual_box(
+            stage,
+            f"{module_root}/pcb_base",
+            size_xyz=(0.032, 0.032, 0.0025),
+            pos_local=(0.0, 0.070, 0.016),
+            rot_deg=(-21.0, 0.0, 0.0),
+            color=(0.02, 0.02, 0.02),
+            roughness=0.4,
+        )
+
+        # 3. White JST connector on the inner top edge of the black PCB
+        self._create_visual_box(
+            stage,
+            f"{module_root}/jst_connector",
+            size_xyz=(0.007, 0.004, 0.004),
+            pos_local=(0.0, 0.059, 0.0215),
+            rot_deg=(-21.0, 0.0, 0.0),
+            color=(0.88, 0.86, 0.82),
+            roughness=0.45,
+        )
+
+        # 4. Black camera USB cable running from the JST connector toward the wrist
+        cable = UsdGeom.Capsule.Define(stage, Sdf.Path(f"{module_root}/camera_cable"))
+        cable.CreateAxisAttr().Set("Y")
+        cable.CreateRadiusAttr().Set(0.0020)
+        cable.CreateHeightAttr().Set(0.046)
+        cable_xform = UsdGeom.Xformable(cable.GetPrim())
+        cable_xform.ClearXformOpOrder()
+        cable_xform.AddTranslateOp().Set(Gf.Vec3d(0.0, 0.036, 0.024))
+        cable_xform.AddRotateXYZOp().Set(Gf.Vec3f(-8.0, 0.0, 0.0))
+        self._bind_preview_material(stage, cable.GetPrim(), (0.03, 0.03, 0.03), roughness=0.45)
+
+        return True
+
     def setup_scene(self):
         """Creates the stage, lights, workspace, walls, bin, robot, and Lego bricks."""
         stage_utils.create_new_stage()
@@ -396,6 +512,9 @@ class LegoBrickPickPlaceEnv:
             position=[0.05, 0.0, WORKSPACE_BASE_HEIGHT],
             orientation=[1.0, 0.0, 0.0, 0.0]
         )
+
+        # Attach visual-only wrist camera module (yellow bracket + black PCB base)
+        self.attach_wrist_camera_module()
         
         # Spawn Red Lego Brick only (single brick)
         self.spawn_lego_brick(
@@ -741,9 +860,9 @@ class LegoBrickPickPlaceEnv:
             bo = b_ori.numpy()[0] if hasattr(b_ori, "numpy") else np.asarray(b_ori)[0]
             print(f"  [Episode {self._episode_id}] [Reset] Bin Pos: [{bp[0]:.4f}, {bp[1]:.4f}, {bp[2]:.4f}], Ori: [{bo[0]:.4f}, {bo[1]:.4f}, {bo[2]:.4f}, {bo[3]:.4f}]")
 
-        # Reset Robot Arm joints to Elbow-Up ready stance with slight noise (+- 2 degrees)
+        # Reset Robot Arm joints to folded home stance with gripper pointing down toward the table (+- 2 degrees)
         dof_count = self._articulation.num_dofs
-        elbow_up_home = [0.0, -0.3491, 0.6981, 1.5708, 0.0, 1.7453]
+        elbow_up_home = [0.0, -1.50, 1.50, 1.25, -1.5708, 1.7453]
         if dof_count > len(elbow_up_home):
             elbow_up_home += [0.0] * (dof_count - len(elbow_up_home))
         else:
@@ -756,8 +875,13 @@ class LegoBrickPickPlaceEnv:
         self._articulation.set_dof_position_targets(noisy_pose)
         self._articulation.set_dof_velocities([0.0] * dof_count)
         
-        # Randomize Lighting Intensity
-        self.light.set_intensities(random.uniform(700, 1500))
+        # Randomize DomeLight only when TabletopLightingRandomisation is not active
+        if not any(isinstance(r, TabletopLightingRandomisation) for r in self.randomizers):
+            self.light.set_intensities(random.uniform(700, 1500))
+
+        # Apply per-episode uniform camera pose jitter (overhead + wrist)
+        if self._camera_rig is not None:
+            self._camera_rig.randomize_poses()
 
         # Synchronize cuMotion world interface when obstacles change position
         if self.world_interface is not None:

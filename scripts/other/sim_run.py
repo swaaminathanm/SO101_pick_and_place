@@ -34,6 +34,7 @@ parser.add_argument("--randomize-bin", dest="randomize_bin", action="store_true"
 parser.add_argument("--no-randomize-bin", dest="randomize_bin", action="store_false", help="Fixed bin position")
 parser.add_argument("--randomize-lighting", dest="randomize_lighting", action="store_true", default=True, help="Randomize lighting (default: True)")
 parser.add_argument("--no-randomize-lighting", dest="randomize_lighting", action="store_false", help="Fixed lighting")
+parser.add_argument("--lighting", choices=["night", "sunny"], default=None, help="Force lighting state: 'night' or 'sunny' (default: random)")
 parser.add_argument("--randomize-brick-pos", dest="randomize_brick_pos", action="store_true", default=True, help="Randomize brick tabletop position (default: True)")
 parser.add_argument("--no-randomize-brick-pos", dest="randomize_brick_pos", action="store_false", help="Fixed brick tabletop position")
 parser.add_argument("--stratify-pos", dest="stratify_pos", action="store_true", default=True, help="Enable cell-based grid stratification for brick position (default: True)")
@@ -60,6 +61,7 @@ parser.add_argument("--preview", dest="save_preview", action="store_true", defau
 parser.add_argument("--no-preview", dest="save_preview", action="store_false", help="Disable saving live camera preview images")
 parser.add_argument("--preview-interval", type=int, default=30, help="Interval in control steps to save preview images (default: 30)")
 parser.add_argument("--seed", type=int, default=None, help="Optional random seed")
+parser.add_argument("--no-controller", action="store_true", default=False, help="Hold initial joint pose without running the controller (inspect scene)")
 add_workspace_args(parser)
 
 if "-h" in sys.argv or "--help" in sys.argv:
@@ -134,7 +136,7 @@ def main():
     print(f"  Decimation:     {args.decimation} (Control Freq: {60 // args.decimation} Hz)")
     print(f"  Max Steps:      {args.max_steps}")
     print(f"  Full Workspace: {args.full_workspace} (Uniform: {args.full_workspace})")
-    print(f"  Randomize:      {args.randomize} (Rot: {args.brick_rot}, Pos: {effective_randomize_pos}, Bin: {effective_randomize_bin}, BinYaw: {args.randomize_bin_yaw}, Light: {args.randomize_lighting}, Color: {args.randomize_color})")
+    print(f"  Randomize:      {args.randomize} (Rot: {args.brick_rot}, Pos: {effective_randomize_pos}, Bin: {effective_randomize_bin}, BinYaw: {args.randomize_bin_yaw}, Light: {args.randomize_lighting} [{args.lighting or 'random'}], Color: {args.randomize_color})")
     print(f"  Stratify Pos:   {effective_stratify_pos} (Grid: {args.grid_cells_x}x{args.grid_cells_y} = {args.grid_cells_x * args.grid_cells_y} cells)")
     print(f"  Target Cells:   {args.target_cells if args.target_cells else 'all'}")
     print(f"  Stratify Bin:   {effective_stratify_bin_pos} (Grid: {args.bin_grid_cells_x}x{args.bin_grid_cells_y} = {total_bin_cells} cells)")
@@ -153,6 +155,7 @@ def main():
         randomize_color=args.randomize_color,
         randomize_bin=effective_randomize_bin,
         randomize_lighting=args.randomize_lighting,
+        lighting_state=args.lighting,
         randomize_brick_pos=effective_randomize_pos,
         enable_cameras=not args.no_cameras,
         debug_draw=args.debug_draw,
@@ -208,7 +211,9 @@ def main():
                 reset_options["bin_cell_idx"] = args.target_bin_cells[(episode_idx - 1) % len(args.target_bin_cells)]
             reset_seed = (args.seed + episode_idx - 1) if args.seed is not None else None
             obs, info = env.reset(seed=reset_seed, options=reset_options)
-            controller.reset(episode_id=episode_idx)
+            hold_action = obs["joint_positions"].copy()
+            if not args.no_controller:
+                controller.reset(episode_id=episode_idx)
 
             active_cell = info.get("cell_idx", None)
             active_bin_cell = info.get("bin_cell_idx", None)
@@ -236,8 +241,8 @@ def main():
                 # Read live object poses using Gym environment
                 b_pos, b_ori, b_bin, b_bin_ori = env.get_object_poses()
 
-                # Step controller to calculate target joint positions
-                action = controller.step(b_pos, b_ori, b_bin)
+                # Step controller or hold initial pose
+                action = hold_action if args.no_controller else controller.step(b_pos, b_ori, b_bin)
 
                 # Step environment with commanded action
                 obs, reward, terminated, truncated, step_info = env.step(action)
@@ -247,17 +252,18 @@ def main():
                     save_preview(obs.get("overhead_rgb"), os.path.join(preview_dir, "live_overhead.png"))
                     save_preview(obs.get("wrist_rgb"), os.path.join(preview_dir, "live_wrist.png"))
 
-                # Check task completion: brick physically inside bin AND arm retracted home
-                is_in_bin = env.is_brick_in_bin(brick_pos=b_pos, bin_pos=b_bin, bin_ori=b_bin_ori)
-                arm_home = controller.is_phase_converged(controller.phase.RETRACT_HOME)
+                if not args.no_controller:
+                    # Check task completion: brick physically inside bin AND arm retracted home
+                    is_in_bin = env.is_brick_in_bin(brick_pos=b_pos, bin_pos=b_bin, bin_ori=b_bin_ori)
+                    arm_home = controller.is_phase_converged(controller.phase.RETRACT_HOME)
 
-                if is_in_bin and arm_home:
-                    completed_episodes += 1
-                    successful_episodes += 1
-                    print(f"\n>>> [SO-101] Pick & Place task completed successfully (brick inside bin at step {step})! [{successful_episodes}/{completed_episodes}]\n")
-                    break
+                    if is_in_bin and arm_home:
+                        completed_episodes += 1
+                        successful_episodes += 1
+                        print(f"\n>>> [SO-101] Pick & Place task completed successfully (brick inside bin at step {step})! [{successful_episodes}/{completed_episodes}]\n")
+                        break
 
-                if truncated or step >= args.max_steps:
+                if not args.no_controller and (truncated or step >= args.max_steps):
                     completed_episodes += 1
                     print(f"\n>>> [SO-101] Episode {episode_idx} finished without successful placement ({step} steps). [{successful_episodes}/{completed_episodes}]\n")
                     break
