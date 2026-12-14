@@ -40,12 +40,10 @@ DEFAULT_CEILING_INTENSITY_RANGE: Tuple[float, float] = (18000.0, 32000.0)
 DEFAULT_CEILING_TEMP_RANGE: Tuple[float, float] = (4600.0, 5800.0)       # Neutral-cool indoor LED (Kelvin)
 DEFAULT_CEILING_SIZE: Tuple[float, float] = (0.40, 0.40)                 # 40cm x 40cm panel
 
-# Morning window RectLight 300 cm (3.0 m) behind the robot (-X), slightly on its right (-Y)
+# Morning window RectLight placed directly behind the robot (-X, -Y) aiming at table_center
 DEFAULT_SUN_INTENSITY_RANGE: Tuple[float, float] = (8000.0, 18000.0)     # Morning 3m window RectLight (ceiling OFF in sunny)
 DEFAULT_SUN_TEMP_RANGE: Tuple[float, float] = (4800.0, 6200.0)           # Warm morning sun to cool sky (Kelvin)
-DEFAULT_SUN_AZIMUTH_DEG: float = -155.0                                  # -X (behind robot), slightly toward -Y (robot's right)
-DEFAULT_SUN_ELEVATION_DEG: float = 30.0                                  # Morning elevation above horizon (degrees)
-DEFAULT_SUN_DISTANCE_M: float = 3.0                                      # 300 cm behind workspace center
+DEFAULT_WINDOW_POS: Tuple[float, float, float] = (-2.10, -1.10, 1.54)    # ~3m behind robot (-X), slightly right (-Y)
 DEFAULT_SUN_SIZE: Tuple[float, float] = (1.20, 1.20)                     # 1.2m x 1.2m window opening
 DEFAULT_SUNNY_PROB: float = 0.5                                          # 50% sunny (morning window), 50% night
 
@@ -72,9 +70,7 @@ class TabletopLightingRandomisation:
         ceiling_size: Tuple[float, float] = DEFAULT_CEILING_SIZE,
         sun_intensity_range: Tuple[float, float] = DEFAULT_SUN_INTENSITY_RANGE,
         sun_temp_range: Tuple[float, float] = DEFAULT_SUN_TEMP_RANGE,
-        sun_azimuth_deg: float = DEFAULT_SUN_AZIMUTH_DEG,
-        sun_elevation_deg: float = DEFAULT_SUN_ELEVATION_DEG,
-        sun_distance_m: float = DEFAULT_SUN_DISTANCE_M,
+        window_pos: Tuple[float, float, float] = DEFAULT_WINDOW_POS,
         sun_size: Tuple[float, float] = DEFAULT_SUN_SIZE,
         ambient_intensity_range: Tuple[float, float] = DEFAULT_AMBIENT_INTENSITY_RANGE,
         sunny_prob: float = DEFAULT_SUNNY_PROB,
@@ -96,9 +92,7 @@ class TabletopLightingRandomisation:
 
         self.sun_intensity_range = sun_intensity_range
         self.sun_temp_range = sun_temp_range
-        self.sun_azimuth_deg = float(sun_azimuth_deg)
-        self.sun_elevation_deg = float(sun_elevation_deg)
-        self.sun_distance_m = float(sun_distance_m)
+        self.window_pos = np.asarray(window_pos, dtype=np.float64)
         self.sun_size = sun_size
 
         self.ambient_intensity_range = ambient_intensity_range
@@ -169,10 +163,14 @@ class TabletopLightingRandomisation:
         window_light.CreateIntensityAttr().Set(0.0)  # Default off
 
         xform_window = UsdGeom.Xformable(window_light.GetPrim())
-        pitch_y = float(90.0 - self.sun_elevation_deg)
-        rot = R.from_euler("xyz", [0.0, pitch_y, self.sun_azimuth_deg], degrees=True)
-        beam_dir = rot.apply(np.array([0.0, 0.0, -1.0], dtype=np.float64))
-        window_pos = self.table_center.astype(np.float64) - self.sun_distance_m * beam_dir
+        window_pos = self.window_pos
+        # Aim RectLight's local -Z axis from window_pos toward table_center
+        forward = self.table_center.astype(np.float64) - window_pos
+        z_axis = -forward / np.linalg.norm(forward)
+        x_axis = np.cross(np.array([0.0, 0.0, 1.0]), z_axis)
+        x_axis /= np.linalg.norm(x_axis)
+        y_axis = np.cross(z_axis, x_axis)
+        rot = R.from_matrix(np.column_stack([x_axis, y_axis, z_axis]))
 
         trans_attr_sun = xform_window.GetPrim().GetAttribute("xformOp:translate")
         if not trans_attr_sun or not trans_attr_sun.IsValid():
