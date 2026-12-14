@@ -8,9 +8,17 @@ Provides pure math and direct prim-based randomizers without Omniverse Replicato
 from .LegoBrickRandomisation import LegoBrickRandomisation
 from .BinRandomisation import BinRandomisation
 from .TabletopLightingRandomisation import TabletopLightingRandomisation
+from .TextureRandomisation import TextureRandomisation
+from .TabletopTextureRandomisation import TabletopTextureRandomisation
+from .WallTextureRandomisation import WallTextureRandomisation
+from .RobotWireRandomisation import RobotWireRandomisation
 
 __all__ = [
     "LegoBrickRandomisation",
     "BinRandomisation",
     "TabletopLightingRandomisation",
+    "TextureRandomisation",
+    "TabletopTextureRandomisation",
+    "WallTextureRandomisation",
+    "RobotWireRandomisation",
 ]

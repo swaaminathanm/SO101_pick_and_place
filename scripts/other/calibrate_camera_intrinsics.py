@@ -179,7 +179,7 @@ def calibrate_from_directory(
 
 def parse_args() -> argparse.Namespace:
     default_dir = PROJECT_ROOT / "camera_previews" / "calib_images"
-    default_out = PROJECT_ROOT / "camera_previews" / "camera_intrinsics.npz"
+    default_out = PROJECT_ROOT / "camera_previews" / "overhead_camera_intrinsics.npz"
 
     parser = argparse.ArgumentParser(description="Calibrate overhead camera intrinsics (K, dist).")
     parser.add_argument("--capture", action="store_true", help="Capture calibration photos live before calibrating.")

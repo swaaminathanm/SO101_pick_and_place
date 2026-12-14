@@ -731,7 +731,7 @@ class SO101PickPlaceController:
         Lifts the open gripper clear above the bin rim at the current shoulder pan angle
         before retracting the robot arm back to its default home posture.
         """
-        home_joints = np.array([0.0, -0.3491, 0.6981, 1.5708, 0.0], dtype=np.float32)
+        home_joints = np.array([0.0, -1.50, 1.50, 1.25, -1.5708], dtype=np.float32)
 
         if self._step == 0:
             self._retract_lifted = False

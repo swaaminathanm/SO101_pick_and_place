@@ -180,12 +180,12 @@ def solve_world_pose(
 
 
 def parse_args() -> argparse.Namespace:
-    default_intrinsics = PROJECT_ROOT / "camera_previews" / "camera_intrinsics.npz"
+    default_intrinsics = PROJECT_ROOT / "camera_previews" / "overhead_camera_intrinsics.npz"
     default_image = PROJECT_ROOT / "camera_previews" / "pnp_table.png"
     default_overlay = PROJECT_ROOT / "camera_previews" / "pnp_overlay.png"
 
     parser = argparse.ArgumentParser(description="Estimate Isaac Sim overhead camera pose using solvePnP.")
-    parser.add_argument("--intrinsics", type=Path, default=default_intrinsics, help="Path to camera_intrinsics.npz.")
+    parser.add_argument("--intrinsics", type=Path, default=default_intrinsics, help="Path to overhead_camera_intrinsics.npz.")
     parser.add_argument("--image", type=Path, default=default_image, help="Path to tabletop checkerboard photo.")
     parser.add_argument("--capture", action="store_true", help="Capture a fresh photo from --device into --image.")
     parser.add_argument("--device", default="/dev/video0", help="V4L2 camera device path (used with --capture).")
