@@ -49,6 +49,13 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         randomize_table: bool = True,
         randomize_walls: bool = True,
         randomize_wires: bool = True,
+        randomize_pd: bool = True,
+        pd_stiffness_scale_range: Tuple[float, float] = (0.75, 1.25),
+        pd_damping_scale_range: Tuple[float, float] = (0.75, 1.25),
+        randomize_proprio: bool = True,
+        proprio_pos_noise_range: float = 0.005,
+        proprio_vel_noise_range: float = 0.05,
+        proprio_pos_bias_range: float = 0.008,
         randomize_brick_pos: bool = True,
         enable_cameras: bool = True,
         enable_overhead: bool = True,
@@ -90,6 +97,15 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         self.randomize_table = randomize_table
         self.randomize_walls = randomize_walls
         self.randomize_wires = randomize_wires
+        self.randomize_pd = randomize_pd
+        self.pd_stiffness_scale_range = pd_stiffness_scale_range
+        self.pd_damping_scale_range = pd_damping_scale_range
+        self.randomize_proprio = bool(randomize_proprio)
+        self.proprio_pos_noise_range = float(proprio_pos_noise_range)
+        self.proprio_vel_noise_range = float(proprio_vel_noise_range)
+        self.proprio_pos_bias_range = float(proprio_pos_bias_range)
+        self._proprio_pos_bias = np.zeros(6, dtype=np.float32)
+        self._proprio_rng = np.random.default_rng()
         self.randomize_brick_pos = randomize_brick_pos
         self.enable_cameras = enable_cameras
         self.enable_overhead = enable_overhead
@@ -181,6 +197,7 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             TabletopTextureRandomisation,
             WallTextureRandomisation,
             RobotWireRandomisation,
+            JointPDRandomisation,
         )
 
         self._app_utils = app_utils
@@ -298,6 +315,15 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             # 6. Robot Wire / Cable Randomizer
             if self.randomize_wires:
                 self.randomizers.append(RobotWireRandomisation())
+
+            # 7. Joint PD Stiffness & Damping Randomizer
+            if self.randomize_pd:
+                self.randomizers.append(
+                    JointPDRandomisation(
+                        stiffness_scale_range=self.pd_stiffness_scale_range,
+                        damping_scale_range=self.pd_damping_scale_range,
+                    )
+                )
         else:
             self.randomizers = []
 
@@ -348,6 +374,18 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         # Joint velocities [6]
         q_vel = raw_obs.get("joint_velocities", np.zeros(6, dtype=np.float32))
         q_vel = np.asarray(q_vel, dtype=np.float32).flatten()[:6]
+
+        # Proprioceptive noise (applied to observations only, not physics)
+        if self.randomize and self.randomize_proprio:
+            if self.proprio_pos_noise_range > 0.0:
+                q_pos = q_pos + self._proprio_rng.uniform(
+                    -self.proprio_pos_noise_range, self.proprio_pos_noise_range, size=6
+                ).astype(np.float32)
+            q_pos = np.clip(q_pos + self._proprio_pos_bias, -np.pi, np.pi).astype(np.float32)
+            if self.proprio_vel_noise_range > 0.0:
+                q_vel = q_vel + self._proprio_rng.uniform(
+                    -self.proprio_vel_noise_range, self.proprio_vel_noise_range, size=6
+                ).astype(np.float32)
 
         ov_default_shape = (
             (self.img_size[0], self.img_size[1], 3)
@@ -406,8 +444,16 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         super().reset(seed=seed)
         if seed is not None:
             np.random.seed(seed)
+            self._proprio_rng = np.random.default_rng(seed)
         self._current_step = 0
         self._episode_count += 1
+
+        if self.randomize and self.randomize_proprio and self.proprio_pos_bias_range > 0.0:
+            self._proprio_pos_bias = self._proprio_rng.uniform(
+                -self.proprio_pos_bias_range, self.proprio_pos_bias_range, size=6
+            ).astype(np.float32)
+        else:
+            self._proprio_pos_bias = np.zeros(6, dtype=np.float32)
 
         episode_id = options.get("episode_id", self._episode_count) if options else self._episode_count
         cell_idx = options.get("cell_idx", None) if options else None

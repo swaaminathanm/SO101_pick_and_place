@@ -12,7 +12,12 @@ from isaacsim.storage.native import get_assets_root_path
 import omni.replicator.core as rep
 from pxr import Usd, UsdPhysics, UsdGeom, UsdShade, Sdf, Gf
 from cameras import DEFAULT_CAMERA_RESOLUTION, SO101CameraRig
-from randomisation import LegoBrickRandomisation, BinRandomisation, TabletopLightingRandomisation
+from randomisation import (
+    LegoBrickRandomisation,
+    BinRandomisation,
+    TabletopLightingRandomisation,
+    JointPDRandomisation,
+)
 from envs.env_utils import resolve_quadrant_bounds
 from envs.constants import (
     ROBOT_PRIM_PATH,
@@ -512,6 +517,9 @@ class LegoBrickPickPlaceEnv:
             position=[0.05, 0.0, WORKSPACE_BASE_HEIGHT],
             orientation=[1.0, 0.0, 0.0, 0.0]
         )
+        for r in self.randomizers:
+            if isinstance(r, JointPDRandomisation):
+                r.set_articulation(self._articulation)
 
         # Attach visual-only wrist camera module (yellow bracket + black PCB base)
         self.attach_wrist_camera_module()
@@ -821,6 +829,8 @@ class LegoBrickPickPlaceEnv:
         self._apply_quadrant_bounds(brick_rand, bin_rand, quadrant)
         for r in self.randomizers:
             if not isinstance(r, (LegoBrickRandomisation, BinRandomisation)):
+                if isinstance(r, JointPDRandomisation):
+                    r.set_articulation(self._articulation)
                 r.step()
 
         if brick_rand is not None and brick_rand.randomize_pos:

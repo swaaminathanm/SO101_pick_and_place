@@ -12,6 +12,7 @@ from .TextureRandomisation import TextureRandomisation
 from .TabletopTextureRandomisation import TabletopTextureRandomisation
 from .WallTextureRandomisation import WallTextureRandomisation
 from .RobotWireRandomisation import RobotWireRandomisation
+from .JointPDRandomisation import JointPDRandomisation
 
 __all__ = [
     "LegoBrickRandomisation",
@@ -21,4 +22,5 @@ __all__ = [
     "TabletopTextureRandomisation",
     "WallTextureRandomisation",
     "RobotWireRandomisation",
+    "JointPDRandomisation",
 ]
