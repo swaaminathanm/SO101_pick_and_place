@@ -52,6 +52,13 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         randomize_pd: bool = True,
         pd_stiffness_scale_range: Tuple[float, float] = (0.75, 1.25),
         pd_damping_scale_range: Tuple[float, float] = (0.75, 1.25),
+        gripper_max_force_range: Optional[Tuple[float, float]] = (0.25, 1.5),
+        randomize_brick_friction: bool = True,
+        brick_static_friction_range: Tuple[float, float] = (0.20, 0.70),
+        brick_dynamic_friction_ratio_range: Tuple[float, float] = (0.75, 0.85),
+        brick_friction_combine_mode: str = "min",
+        randomize_brick_mass: bool = True,
+        brick_mass_range: Tuple[float, float] = (0.0025, 0.0040),
         randomize_proprio: bool = True,
         proprio_pos_noise_range: float = 0.005,
         proprio_vel_noise_range: float = 0.05,
@@ -100,6 +107,13 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
         self.randomize_pd = randomize_pd
         self.pd_stiffness_scale_range = pd_stiffness_scale_range
         self.pd_damping_scale_range = pd_damping_scale_range
+        self.gripper_max_force_range = gripper_max_force_range
+        self.randomize_brick_friction = randomize_brick_friction
+        self.brick_static_friction_range = brick_static_friction_range
+        self.brick_dynamic_friction_ratio_range = brick_dynamic_friction_ratio_range
+        self.brick_friction_combine_mode = brick_friction_combine_mode
+        self.randomize_brick_mass = randomize_brick_mass
+        self.brick_mass_range = brick_mass_range
         self.randomize_proprio = bool(randomize_proprio)
         self.proprio_pos_noise_range = float(proprio_pos_noise_range)
         self.proprio_vel_noise_range = float(proprio_vel_noise_range)
@@ -188,6 +202,7 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             FULL_WORKSPACE_POS_MAX,
             FULL_WORKSPACE_MAX_RADIUS,
             DEFAULT_BRICK_BIN_CLEARANCE,
+            RED_BRICK_PRIM_PATH,
         )
         from motion import SO101WorldInterface
         from randomisation import (
@@ -198,6 +213,8 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             WallTextureRandomisation,
             RobotWireRandomisation,
             JointPDRandomisation,
+            BrickFrictionRandomisation,
+            BrickMassRandomisation,
         )
 
         self._app_utils = app_utils
@@ -316,12 +333,32 @@ class SO101LegoPickPlaceGymEnv(gym.Env):
             if self.randomize_wires:
                 self.randomizers.append(RobotWireRandomisation())
 
-            # 7. Joint PD Stiffness & Damping Randomizer
+            # 7. Joint PD Stiffness, Damping & Gripper Max Force Randomizer
             if self.randomize_pd:
                 self.randomizers.append(
                     JointPDRandomisation(
                         stiffness_scale_range=self.pd_stiffness_scale_range,
                         damping_scale_range=self.pd_damping_scale_range,
+                        gripper_max_force_range=self.gripper_max_force_range,
+                    )
+                )
+
+            # 8. Brick Friction Randomizer (with frictionCombineMode="min")
+            if self.randomize_brick_friction:
+                self.randomizers.append(
+                    BrickFrictionRandomisation(
+                        brick_prim_path=RED_BRICK_PRIM_PATH,
+                        static_friction_range=self.brick_static_friction_range,
+                        dynamic_friction_ratio_range=self.brick_dynamic_friction_ratio_range,
+                        friction_combine_mode=self.brick_friction_combine_mode,
+                    )
+                )
+
+            # 9. Brick Mass Randomizer
+            if self.randomize_brick_mass:
+                self.randomizers.append(
+                    BrickMassRandomisation(
+                        mass_range=self.brick_mass_range,
                     )
                 )
         else:

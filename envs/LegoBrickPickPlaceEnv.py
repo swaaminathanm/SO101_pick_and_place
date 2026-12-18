@@ -17,6 +17,7 @@ from randomisation import (
     BinRandomisation,
     TabletopLightingRandomisation,
     JointPDRandomisation,
+    BrickMassRandomisation,
 )
 from envs.env_utils import resolve_quadrant_bounds
 from envs.constants import (
@@ -223,7 +224,7 @@ class LegoBrickPickPlaceEnv:
             scales=[scale],
             positions=[initial_pos],
             reset_xform_op_properties=True,
-            masses=0.0023
+            masses=0.00308
         )
         self.lego_prims.append(rigid)
         return rigid
@@ -525,11 +526,14 @@ class LegoBrickPickPlaceEnv:
         self.attach_wrist_camera_module()
         
         # Spawn Red Lego Brick only (single brick)
-        self.spawn_lego_brick(
+        red_brick = self.spawn_lego_brick(
             prim_path=self._RED_BRICK_PATH,
             usd_path=LEGO_RED_USD_PATH,
             initial_pos=LEGO_RED_INIT_POS
         )
+        for r in self.randomizers:
+            if isinstance(r, BrickMassRandomisation):
+                r.set_rigid_prim(red_brick)
         
         # Setup Camera Rig if enabled
         if self._camera_rig is not None:
@@ -831,6 +835,8 @@ class LegoBrickPickPlaceEnv:
             if not isinstance(r, (LegoBrickRandomisation, BinRandomisation)):
                 if isinstance(r, JointPDRandomisation):
                     r.set_articulation(self._articulation)
+                elif isinstance(r, BrickMassRandomisation) and self.lego_prims:
+                    r.set_rigid_prim(self.lego_prims[0])
                 r.step()
 
         if brick_rand is not None and brick_rand.randomize_pos:

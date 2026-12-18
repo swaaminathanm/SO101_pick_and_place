@@ -144,12 +144,9 @@ def Xform "so101_new_calib" (
                                     )
                                     {
                                         over "moving_jaw_so101_v1" (
-                                            prepend apiSchemas = ["MaterialBindingAPI", "PhysxConvexDecompositionCollisionAPI"]
+                                            prepend apiSchemas = ["PhysxConvexDecompositionCollisionAPI"]
                                         )
                                         {
-                                            rel material:binding = </so101_new_calib/GripperRubberMaterial> (
-                                                bindMaterialAs = "weakerThanDescendants"
-                                            )
                                             uniform token physics:approximation = "convexDecomposition"
                                             rel physics:simulationOwner
                                             token visibility = "inherited"
@@ -181,12 +178,9 @@ def Xform "so101_new_calib" (
                                 )
                                 {
                                     over "wrist_roll_follower_so101_v1" (
-                                        prepend apiSchemas = ["MaterialBindingAPI", "PhysxConvexDecompositionCollisionAPI"]
+                                        prepend apiSchemas = ["PhysxConvexDecompositionCollisionAPI"]
                                     )
                                     {
-                                        rel material:binding = </so101_new_calib/GripperRubberMaterial> (
-                                            bindMaterialAs = "weakerThanDescendants"
-                                        )
                                         uniform token physics:approximation = "convexDecomposition"
                                         rel physics:simulationOwner
                                         token visibility = "inherited"
@@ -1364,13 +1358,6 @@ def Xform "so101_new_calib" (
         }
     }
 
-    def Material "GripperRubberMaterial" (
-        prepend apiSchemas = ["PhysicsMaterialAPI"]
-    )
-    {
-        float physics:dynamicFriction = 1
-        float physics:staticFriction = 1.2
-    }
     variantSet "Physics" = {
         "mujoco" (
             prepend payload = @./payloads/Physics/mujoco.usda@
