@@ -1,0 +1,22 @@
+=== PAIRWISE PRINTABLE-PART OVERLAP CHECK (vol > 5 mm^3) ===
+Total printable-printable overlaps: 0
+
+=== HARDWARE vs PRINTABLE CLEARANCE CHECK (vol > 5 mm^3) ===
+Total hw-printable overlaps: 0
+
+=== GROUND CONTACT & CLEARANCE CHECK ===
+  Wheel_Left_Tire         : Z[  0.0,  80.0] mm  X[  12.0,   92.0]
+  Wheel_Right_Tire        : Z[  0.0,  80.0] mm  X[  12.0,   92.0]
+  Rear_Swivel_Caster      : Z[  0.0,  28.0] mm  X[-209.0, -163.0]
+  Front_AntiTip_Skid      : Z[  3.0,  28.0] mm  X[ 146.0,  166.0]
+  Motor_37D_Left          : Z[ 21.5,  58.5] mm  X[  33.5,   70.5]
+  deck_lower_front        : Z[ 28.0,  37.0] mm  X[ -20.0,  180.0]
+  bumper_front            : Z[ 24.0,  58.0] mm  X[ 166.0,  198.0]
+
+=== STATIC BALANCE / CG ESTIMATE (grams) ===
+  Total robot mass (stowed, empty bin): 3.60 kg
+  CG position (stowed): X = 9.4 mm, Z = 113.2 mm
+  Support polygon X span: Rear caster = -185.0 mm, Drive axle = +52.0 mm (front anti-tip skid = +156.0 mm)
+  CG position (arm extended + 150g cloth): X = 51.1 mm
+  Static forward stability margin vs drive axle (+52 mm): SAFE on 3-pt
+=== DONE ===

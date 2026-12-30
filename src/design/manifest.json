@@ -1,0 +1,348 @@
+{
+  "fcstd": "/home/swami/Workspace/SO101_pick_and_place/design/so101_mobile_base.FCStd",
+  "step": "/home/swami/Workspace/SO101_pick_and_place/design/so101_mobile_base.step",
+  "stl_count": 16,
+  "so101_meshes_imported": 17,
+  "all_breps_valid": true,
+  "all_stls_fit_220x220": true,
+  "total_est_printed_mass_g": 1167.7,
+  "mobile_base_bbox_mm": {
+    "x_min": -259.0,
+    "x_max": 198.0,
+    "length": 457.0,
+    "y_min": -148.0,
+    "y_max": 251.0,
+    "width": 399.0,
+    "z_min": 0.0,
+    "z_max": 445.0,
+    "height": 445.0
+  },
+  "params_mm": {
+    "bed_x": 220.0,
+    "bed_y": 220.0,
+    "chassis_x_min": -230.0,
+    "chassis_x_max": 180.0,
+    "chassis_width": 210.0,
+    "split_x": -20.0,
+    "corner_r": 16.0,
+    "lower_deck_z": 28.0,
+    "lower_deck_t": 5.0,
+    "bay_height": 50.0,
+    "upper_deck_t": 6.0,
+    "wheel_d": 80.0,
+    "wheel_w": 26.0,
+    "wheel_axle_x": 52.0,
+    "track_width": 270.0,
+    "motor_d": 37.0,
+    "motor_len": 65.0,
+    "motor_mount_t": 6.0,
+    "caster_x": -185.0,
+    "caster_wheel_d": 36.0,
+    "antitip_x": 156.0,
+    "antitip_clearance": 3.0,
+    "arm_base_x": 105.0,
+    "arm_riser_t": 8.0,
+    "arm_riser_len": 112.0,
+    "arm_riser_wid": 130.0,
+    "bin_x_min": -186.0,
+    "bin_x_max": 10.0,
+    "bin_wid": 186.0,
+    "bin_height": 88.0,
+    "bin_wall": 3.2,
+    "bin_floor": 4.0,
+    "bin_cradle_h": 22.0,
+    "estop_x": 40.0,
+    "estop_y": -74.0,
+    "switch_x": 40.0,
+    "switch_y": 74.0,
+    "bumper_depth": 18.0,
+    "bumper_h": 34.0,
+    "mast_x": -212.0,
+    "mast_lower_h": 170.0,
+    "mast_upper_h": 136.0,
+    "lidar_plate_t": 8.0,
+    "lidar_plate_size": 94.0,
+    "cam_z": 362.0,
+    "cam_y": 54.0,
+    "cam_tilt_deg": 34.0,
+    "m4_clear_d": 4.5,
+    "m4_insert_d": 5.6,
+    "m3_clear_d": 3.4,
+    "standoff_od": 18.0,
+    "fdm_clear": 0.4
+  },
+  "parts": [
+    {
+      "name": "deck_lower_front",
+      "stl": "design/stl/deck_lower_front.stl",
+      "print_dims_mm": [
+        200.0,
+        210.0,
+        9.0
+      ],
+      "fits_220x220": true,
+      "valid_brep": true,
+      "volume_cm3": 165.7,
+      "est_pla_mass_g": 96.1,
+      "facets": 29468,
+      "qty": 1,
+      "total_est_pla_mass_g": 96.1,
+      "print_note": "Flat on bed, 4 walls, 30% gyroid"
+    },
+    {
+      "name": "deck_lower_rear",
+      "stl": "design/stl/deck_lower_rear.stl",
+      "print_dims_mm": [
+        210.0,
+        210.0,
+        9.0
+      ],
+      "fits_220x220": true,
+      "valid_brep": true,
+      "volume_cm3": 189.8,
+      "est_pla_mass_g": 110.1,
+      "facets": 12556,
+      "qty": 1,
+      "total_est_pla_mass_g": 110.1,
+      "print_note": "Flat on bed, 4 walls, 30% gyroid"
+    },
+    {
+      "name": "deck_upper_front",
+      "stl": "design/stl/deck_upper_front.stl",
+      "print_dims_mm": [
+        200.0,
+        210.0,
+        6.0
+      ],
+      "fits_220x220": true,
+      "valid_brep": true,
+      "volume_cm3": 236.5,
+      "est_pla_mass_g": 137.2,
+      "facets": 10992,
+      "qty": 1,
+      "total_est_pla_mass_g": 137.2,
+      "print_note": "Flat on bed, 4 walls, 30% gyroid"
+    },
+    {
+      "name": "deck_upper_rear",
+      "stl": "design/stl/deck_upper_rear.stl",
+      "print_dims_mm": [
+        210.0,
+        210.0,
+        6.0
+      ],
+      "fits_220x220": true,
+      "valid_brep": true,
+      "volume_cm3": 244.5,
+      "est_pla_mass_g": 141.8,
+      "facets": 9468,
+      "qty": 1,
+      "total_est_pla_mass_g": 141.8,
+      "print_note": "Flat on bed, 4 walls, 30% gyroid"
+    },
+    {
+      "name": "deck_joiner_plates",
+      "stl": "design/stl/deck_joiner_plates.stl",
+      "print_dims_mm": [
+        56.0,
+        16.0,
+        6.0
+      ],
+      "fits_220x220": true,
+      "valid_brep": true,
+      "volume_cm3": 4.9,
+      "est_pla_mass_g": 2.8,
+      "facets": 2556,
+      "qty": 4,
+      "total_est_pla_mass_g": 11.2,
+      "print_note": "Print qty 4 (2 upper, 2 lower splice plates), 100% infill"
+    },
+    {
+      "name": "deck_standoff_pillars",
+      "stl": "design/stl/deck_standoff_pillars.stl",
+      "print_dims_mm": [
+        23.0,
+        23.0,
+        50.0
+      ],
+      "fits_220x220": true,
+      "valid_brep": true,
+      "volume_cm3": 13.2,
+      "est_pla_mass_g": 7.7,
+      "facets": 2520,
+      "qty": 8,
+      "total_est_pla_mass_g": 61.6,
+      "print_note": "Print qty 8 hollow M4 pillars (50 mm tall), 4 walls, 40% infill"
+    },
+    {
+      "name": "motor_mount_left",
+      "stl": "design/stl/motor_mount_left.stl",
+      "print_dims_mm": [
+        68.0,
+        63.0,
+        48.0
+      ],
+      "fits_220x220": true,
+      "valid_brep": true,
+      "volume_cm3": 42.0,
+      "est_pla_mass_g": 24.4,
+      "facets": 8000,
+      "qty": 1,
+      "total_est_pla_mass_g": 24.4,
+      "print_note": "PETG recommended, 4 walls, 40% infill"
+    },
+    {
+      "name": "motor_mount_right",
+      "stl": "design/stl/motor_mount_right.stl",
+      "print_dims_mm": [
+        68.0,
+        63.0,
+        48.0
+      ],
+      "fits_220x220": true,
+      "valid_brep": true,
+      "volume_cm3": 42.0,
+      "est_pla_mass_g": 24.4,
+      "facets": 8000,
+      "qty": 1,
+      "total_est_pla_mass_g": 24.4,
+      "print_note": "PETG recommended, 4 walls, 40% infill"
+    },
+    {
+      "name": "so101_mounting_riser",
+      "stl": "design/stl/so101_mounting_riser.stl",
+      "print_dims_mm": [
+        112.0,
+        130.0,
+        8.0
+      ],
+      "fits_220x220": true,
+      "valid_brep": true,
+      "volume_cm3": 91.6,
+      "est_pla_mass_g": 53.1,
+      "facets": 5368,
+      "qty": 1,
+      "total_est_pla_mass_g": 53.1,
+      "print_note": "Flat on bed, 4 walls, 40% infill"
+    },
+    {
+      "name": "cargo_bin_cradle",
+      "stl": "design/stl/cargo_bin_cradle.stl",
+      "print_dims_mm": [
+        186.0,
+        176.0,
+        22.0
+      ],
+      "fits_220x220": true,
+      "valid_brep": true,
+      "volume_cm3": 201.8,
+      "est_pla_mass_g": 117.0,
+      "facets": 4562,
+      "qty": 1,
+      "total_est_pla_mass_g": 117.0,
+      "print_note": "Flat on bed, 3 walls, 20% infill"
+    },
+    {
+      "name": "cargo_bin_tray",
+      "stl": "design/stl/cargo_bin_tray.stl",
+      "print_dims_mm": [
+        158.0,
+        158.0,
+        82.0
+      ],
+      "fits_220x220": true,
+      "valid_brep": true,
+      "volume_cm3": 246.6,
+      "est_pla_mass_g": 143.0,
+      "facets": 1580,
+      "qty": 1,
+      "total_est_pla_mass_g": 143.0,
+      "print_note": "Washable PETG/PLA+, 3 walls, 15% infill (or drop in food tray)"
+    },
+    {
+      "name": "bumper_front",
+      "stl": "design/stl/bumper_front.stl",
+      "print_dims_mm": [
+        32.0,
+        218.0,
+        34.0
+      ],
+      "fits_220x220": true,
+      "valid_brep": true,
+      "volume_cm3": 79.4,
+      "est_pla_mass_g": 46.1,
+      "facets": 3488,
+      "qty": 1,
+      "total_est_pla_mass_g": 46.1,
+      "print_note": "TPU 95A (15% gyroid) or print rigid + glue EVA foam strip"
+    },
+    {
+      "name": "mast_lower",
+      "stl": "design/stl/mast_lower.stl",
+      "print_dims_mm": [
+        54.0,
+        112.0,
+        170.0
+      ],
+      "fits_220x220": true,
+      "valid_brep": true,
+      "volume_cm3": 142.7,
+      "est_pla_mass_g": 82.8,
+      "facets": 7248,
+      "qty": 1,
+      "total_est_pla_mass_g": 82.8,
+      "print_note": "Upright on flange, 4 walls, 30% infill"
+    },
+    {
+      "name": "mast_upper",
+      "stl": "design/stl/mast_upper.stl",
+      "print_dims_mm": [
+        58.0,
+        62.0,
+        136.0
+      ],
+      "fits_220x220": true,
+      "valid_brep": true,
+      "volume_cm3": 104.6,
+      "est_pla_mass_g": 60.7,
+      "facets": 8760,
+      "qty": 1,
+      "total_est_pla_mass_g": 60.7,
+      "print_note": "Upright on collar, 4 walls, 30% infill"
+    },
+    {
+      "name": "lidar_mount_plate",
+      "stl": "design/stl/lidar_mount_plate.stl",
+      "print_dims_mm": [
+        94.0,
+        94.0,
+        8.0
+      ],
+      "fits_220x220": true,
+      "valid_brep": true,
+      "volume_cm3": 60.2,
+      "est_pla_mass_g": 34.9,
+      "facets": 5192,
+      "qty": 1,
+      "total_est_pla_mass_g": 34.9,
+      "print_note": "Flat on bed, 3 walls, 30% infill"
+    },
+    {
+      "name": "camera_mast_bracket",
+      "stl": "design/stl/camera_mast_bracket.stl",
+      "print_dims_mm": [
+        75.7,
+        55.0,
+        42.0
+      ],
+      "fits_220x220": true,
+      "valid_brep": true,
+      "volume_cm3": 40.1,
+      "est_pla_mass_g": 23.3,
+      "facets": 3126,
+      "qty": 1,
+      "total_est_pla_mass_g": 23.3,
+      "print_note": "Print side/flat, 4 walls, 30% infill"
+    }
+  ]
+}

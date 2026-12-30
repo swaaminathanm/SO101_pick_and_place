@@ -3,18 +3,14 @@ __pycache__/
 *$py.class
 *.log
 .vscode/
-camera_previews/
+out/
 *.bak
 *.mp4
 dataset/
 lerobot_dataset/
 notes/
-eval_plots/
-eval_videos/
-eval_logs/
 outputs/
 .hydra/
 checkpoints/
 *.pt
-.logs/
 

@@ -1,0 +1,27 @@
+# Experiment name (override via CLI `exp_name=...`)
+exp_name: "default_exp"
+
+# Prevent Hydra from changing current working directory
+hydra:
+  job:
+    chdir: false
+  run:
+    dir: out/hydra/${now:%Y-%m-%d}/${now:%H-%M-%S}
+
+dataset:
+  output_dir: "dataset/raw/${exp_name}"
+
+training:
+  output_dir: "checkpoints/${exp_name}"
+  policy: "hf_act"
+  epochs: 40
+  batch_size: 32
+  lr: 1e-4
+  lr_backbone: null
+  chunk_size: 100
+  kl_weight: 10.0
+  keep_best_loss: false
+  val_episodes: null
+  checkpoint: null
+  cache_max_gb: 20.0
+  num_workers: 1

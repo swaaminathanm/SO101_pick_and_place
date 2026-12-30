@@ -111,9 +111,9 @@ over "so101_new_calib"
             prepend apiSchemas = ["NewtonJointAPI", "PhysicsDriveAPI:angular", "PhysicsJointStateAPI:angular"]
         )
         {
-            float drive:angular:physics:damping = 1
+            float drive:angular:physics:damping = 6
             float drive:angular:physics:maxForce = 10
-            float drive:angular:physics:stiffness = 15
+            float drive:angular:physics:stiffness = 30
             token drive:angular:physics:type = "force"
             float newton:velocityLimit = 572.9578
             uniform token physics:axis = "Z"
@@ -125,8 +125,8 @@ over "so101_new_calib"
             point3f physics:localPos1 = (0, 0, 0)
             quatf physics:localRot0 = (-0.70710546, -0.7071081, 1.8536205e-8, -1.8536273e-8)
             quatf physics:localRot1 = (1, 0, 0, 0)
-            float physics:lowerLimit = -10.000004
-            float physics:upperLimit = 100.000046
+            float physics:lowerLimit = -65.010989
+            float physics:upperLimit = 65.010989
             custom float urdf:limit:effort = 10
         }
 
@@ -148,8 +148,8 @@ over "so101_new_calib"
             point3f physics:localPos1 = (0, 0, 0)
             quatf physics:localRot0 = (-0.017210072, 0.017208133, -0.7068986, -0.706896)
             quatf physics:localRot1 = (1, 0, 0, 0)
-            float physics:lowerLimit = -157.21103
-            float physics:upperLimit = 162.78934
+            float physics:lowerLimit = -180.000000
+            float physics:upperLimit = 180.000000
             custom float urdf:limit:effort = 10
         }
 
@@ -171,8 +171,8 @@ over "so101_new_calib"
             point3f physics:localPos1 = (0, 0, 0)
             quatf physics:localRot0 = (-0.70710546, -1.1301029e-16, -1.110223e-16, 0.7071081)
             quatf physics:localRot1 = (1, 0, 0, 0)
-            float physics:lowerLimit = -94.99984
-            float physics:upperLimit = 94.99984
+            float physics:lowerLimit = -104.307692
+            float physics:upperLimit = 104.307692
             custom float urdf:limit:effort = 10
         }
 
@@ -194,8 +194,8 @@ over "so101_new_calib"
             point3f physics:localPos1 = (0, 0, 0)
             quatf physics:localRot0 = (-0.70710546, 1.9888334e-18, 3.330669e-16, -0.7071081)
             quatf physics:localRot1 = (1, 0, 0, 0)
-            float physics:lowerLimit = -96.829865
-            float physics:upperLimit = 96.829865
+            float physics:lowerLimit = -102.065934
+            float physics:upperLimit = 102.065934
             custom float urdf:limit:effort = 10
         }
 
@@ -217,8 +217,8 @@ over "so101_new_calib"
             point3f physics:localPos1 = (0, 0, 0)
             quatf physics:localRot0 = (-0.49999815, 0.5, 0.5, 0.50000185)
             quatf physics:localRot1 = (1, 0, 0, 0)
-            float physics:lowerLimit = -100.000046
-            float physics:upperLimit = 100.000046
+            float physics:lowerLimit = -104.923077
+            float physics:upperLimit = 104.923077
             custom float urdf:limit:effort = 10
         }
 
@@ -240,8 +240,8 @@ over "so101_new_calib"
             point3f physics:localPos1 = (0, 0, 0)
             quatf physics:localRot0 = (-1.7605304e-12, -0.0000013267949, 1, 0.0000013267949)
             quatf physics:localRot1 = (1, 0, 0, 0)
-            float physics:lowerLimit = -109.99988
-            float physics:upperLimit = 109.99988
+            float physics:lowerLimit = -53.318681
+            float physics:upperLimit = 53.318681
             custom float urdf:limit:effort = 10
         }
 
